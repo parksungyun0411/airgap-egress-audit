@@ -246,7 +246,8 @@ def findings(packets: list[Packet], ctx: Context, stages: dict) -> list[dict]:
                     p.dport,
                     left_cluster(p),
                 )
-        elif p.kind == "udp":
+        elif p.kind in ("udp", "dns_query"):
+            # 여기까지 온 DNS 질의는 클러스터 DNS를 거치지 않은 것이라 목적지(외부 DNS 서버)로 센다.
             if ctx.internal(p.dst):
                 continue
             comp = ctx.component(p.src)

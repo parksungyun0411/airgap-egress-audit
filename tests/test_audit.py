@@ -248,6 +248,35 @@ def test_injected_leak_is_found_and_fails_gate(leak_run, empty_allowlist, tmp_pa
     assert out.read_text().startswith("FAIL: 허용 목록 밖의 외부 호출 시도 2건")
 
 
+def test_pod_dns_query_to_external_server_fails_gate(clean_run, empty_allowlist):
+    """클러스터 DNS를 거치지 않고 외부 DNS 서버로 직접 보낸 질의도 외부 호출이다."""
+    with (clean_run / "capture.txt").open("a") as f:
+        f.write(
+            # 첫 질의는 eth0 사본이 있어 밖으로 나갔고, 두 번째는 정책에 막혀 사본이 없다.
+            "1100.000000 vethaaaa In  IP 10.244.0.20.40300 > 203.0.113.53.53: "
+            "400+ A? leak.example.test. (35)\n"
+            "1100.001000 eth0  Out IP 172.18.0.2.40300 > 203.0.113.53.53: "
+            "400+ A? leak.example.test. (35)\n"
+            "1101.000000 vethaaaa In  IP 10.244.0.20.40301 > 203.0.113.53.53: "
+            "401+ A? qdrant.rag.svc.cluster.local. (46)\n"
+        )
+    assert [
+        (
+            r["component"],
+            r["stage"],
+            r["protocol"],
+            r["destination"],
+            r["ip"],
+            r["port"],
+            r["attempts"],
+            r["left_cluster"],
+        )
+        for r in analyze_dir(clean_run)
+    ] == [("rag", "idle", "udp", "203.0.113.53", "203.0.113.53", 53, 2, 1)]
+    findings_csv = str(clean_run / "findings.csv")
+    assert cli.main(["gate", "--findings", findings_csv, "--allowlist", str(empty_allowlist)]) == 1
+
+
 def test_allowlist_can_accept_a_known_destination(leak_run, tmp_path):
     analyze_dir(leak_run)
     allow = tmp_path / "allow.toml"
