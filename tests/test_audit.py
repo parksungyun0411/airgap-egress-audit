@@ -195,6 +195,22 @@ def test_clean_run_has_no_findings(clean_run, empty_allowlist):
     )
 
 
+@pytest.mark.parametrize(
+    ("keep", "reason"),
+    [(lambda line: False, "패킷이 0건"), (lambda line: "A?" not in line, "DNS 질의가 0건")],
+    ids=["no-packets", "no-dns-queries"],
+)
+def test_empty_capture_fails_analyze(clean_run, capsys, keep, reason):
+    """캡처가 돌지 않은 실행이 "외부 호출 0건"으로 통과하면 안 된다."""
+    assert cli.main(["analyze", "--run-dir", str(clean_run)]) == 0
+    capture = clean_run / "capture.txt"
+    lines = capture.read_text().splitlines(keepends=True)
+    capture.write_text("".join(line for line in lines if keep(line)))
+    assert cli.main(["analyze", "--run-dir", str(clean_run)]) == 1
+    assert reason in capsys.readouterr().err
+    assert not (clean_run / "findings.csv").exists()
+
+
 def test_injected_leak_is_found_and_fails_gate(leak_run, empty_allowlist, tmp_path):
     rows = analyze_dir(leak_run)
     assert [

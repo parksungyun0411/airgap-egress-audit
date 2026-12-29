@@ -1,4 +1,4 @@
-# EKS 변형(작성만 했고 실행하지 않았다. 측정 전). 끝나면 infra/teardown.sh로 그날 지운다.
+# EKS 변형(작성만 했고 실행하지 않았다). 끝나면 infra/teardown.sh로 그날 지운다.
 # 생성: eksctl create cluster -f infra/eksctl/cluster.yaml
 apiVersion: eksctl.io/v1alpha5
 kind: ClusterConfig

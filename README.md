@@ -2,7 +2,15 @@
 
 [![CI](https://github.com/parksungyun0411/airgap-egress-audit/actions/workflows/ci.yml/badge.svg)](https://github.com/parksungyun0411/airgap-egress-audit/actions/workflows/ci.yml) ![Python](https://img.shields.io/badge/python-3.12-3776AB?logo=python&logoColor=white) ![kind](https://img.shields.io/badge/kind-v0.33.0-326CE5?logo=kubernetes&logoColor=white) [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-한국어 소형 LLM과 RAG 스택을 egress 기본 거부 정책을 건 쿠버네티스 네임스페이스에 설치하고, 설치·기동·첫 요청·유휴 네 단계에서 밖으로 나가려는 시도(IPv4 TCP SYN·UDP 패킷과 DNS 질의)를 기록합니다. 기록한 시도를 설정으로 막은 뒤, "외부 호출 0건"을 회귀 게이트로 검사하는 프로젝트입니다. push마다 도는 CI는 커밋한 감사 기록을 다시 분석해 게이트를 검사하고, 클러스터 감사 자체는 수동 워크플로로 다시 돌립니다.
+한국어 소형 LLM과 RAG 스택을 egress 기본 거부 정책을 건 쿠버네티스 네임스페이스에 설치하고, 설치·기동·첫 요청·유휴 네 단계에서 밖으로 나가려는 시도(IPv4 TCP SYN·UDP 패킷과 DNS 질의)를 기록합니다. 기록한 시도를 설정으로 막은 뒤, "외부 호출 0건"을 회귀 게이트로 검사하는 프로젝트입니다.
+
+kind on macOS(colima)에서 설정별로 한 번씩 실행한 결과입니다(자세한 표는 [평가](#평가)).
+
+- 완화 전(before): TEI가 `huggingface.co`로 DNS 질의 32회와 TCP 443 SYN 109회(재전송 포함), Qdrant가 `telemetry.qdrant.io`로 DNS 질의 8회와 SYN 1회를 보냈고, 게이트는 6행으로 실패했습니다.
+- 완화 후(after): TEI에 로컬 스냅숏 경로를 주고 Qdrant 텔레메트리를 끄자 외부 호출 시도가 0건이 되어 게이트를 통과했고, Running에서 전체 Ready까지 걸린 시간은 364초에서 5초로 줄었습니다.
+- 일부러 넣은 누출(leak)은 게이트가 3행으로 잡아 실패했습니다.
+
+push마다 도는 CI는 커밋한 감사 기록을 다시 분석해 게이트를 검사하고, 클러스터 감사 자체는 수동 워크플로로 다시 돌립니다.
 
 폐쇄망 반입은 보통 "필요한 이미지와 모델 파일을 모두 들고 들어가면 끝난다"고 가정합니다. 실제로는 파일이 다 있어도 구성 요소가 기동하면서 허브에 메타데이터를 묻거나 사용 통계를 보내려 하고, 막힌 요청마다 타임아웃을 기다리느라 기동이 늦어집니다. 이 프로젝트는 그런 시도를 문서가 아니라 패킷으로 확인합니다. 이미지와 모델을 클러스터에 미리 넣어 두었으므로, 그 상태에서도 밖으로 나가려는 시도가 있으면 그것이 곧 발견 사항입니다.
 
@@ -14,7 +22,7 @@
 | [thaocao1/airgap-llm-framework](https://github.com/thaocao1/airgap-llm-framework) | Helm·Ansible로 폐쇄망 LLM 스택 배포, egress 기본 거부 NetworkPolicy | 배포 틀이 중심이며 egress 시도를 관찰·기록하는 부분은 없습니다 |
 | [mkamranr/offlineai](https://github.com/mkamranr/offlineai) | 모델·이미지·휠을 하나의 번들로 묶어 반입 | 번들러입니다. 이 프로젝트는 번들러를 다시 만들지 않고, 반입이 끝난 뒤의 검증만 맡습니다 |
 
-> 결과는 모두 **kind on macOS (colima)** 에서 낸 것이며 EKS가 아닙니다. EKS 변형은 작성만 했고 실행하지 않았습니다(측정 전).
+> 결과는 모두 **kind on macOS (colima)** 에서 낸 것이며 EKS가 아닙니다. EKS 변형은 작성만 했고 실행하지 않았습니다.
 
 ## 구현 범위
 
@@ -24,7 +32,7 @@
 - 캡처: 클러스터 밖 컨테이너가 kind 노드의 네트워크 네임스페이스에 붙어 `tcpdump -i any`로 TCP SYN과 UDP를 기록, CoreDNS `log` 플러그인으로 질의 기록, 5초마다 파드 IP 기록
 - 단계 구분: 설치(helm → 컨테이너 Running), 기동(→ Ready), 첫 요청(문서 적재·질의), 유휴(기본 600초)
 - 분석기 `egress-audit analyze`: 파드 IP와 DNS 응답으로 시도를 구성 요소·단계·목적지에 귀속하고, 클러스터 밖으로 실제로 나갔는지(TCP·UDP는 노드 eth0의 NAT 사본, DNS는 CoreDNS가 상위 리졸버로 넘긴 질의)까지 구분
-- 회귀 게이트 `egress-audit gate`: `policy/allowlist.toml` 밖의 외부 호출이 있으면 실패, 허용 목록이 비어 있으면 0건 요구
+- 회귀 게이트 `egress-audit gate`: `policy/allowlist.toml` 밖의 외부 호출이 있으면 실패, 허용 목록이 비어 있으면 0건 요구. 캡처에 패킷이나 DNS 질의가 하나도 없으면 앞 단계인 `egress-audit analyze`가 실패해, 캡처가 돌지 않은 실행이 0건으로 통과하지 않음
 - 정책 자체 점검: 실행마다 기본 거부 네임스페이스에서 기동 직후(0초)와 15초 뒤의 연결을 시도해 정책 적용 여부를 기록하고, 별도 시험(`scripts/policy_timing.sh`)으로 정책 반영 지연과 새 파드 틈을 나눠 확인
 - 완화(after)와 일부러 넣은 누출(leak) 설정, before·after·leak 비교 리포트 생성
 - CI: push마다 lint·pytest(합성 누출 픽스처 포함)·커밋된 최신 감사 결과에 대한 게이트·Helm 검증, kind 감사 전체는 수동 실행 워크플로
@@ -199,7 +207,7 @@ airgap-egress-audit/
 - 단계 경계(`stages.json`)는 macOS 호스트 시계로, 패킷 시각은 colima VM 시계로 찍습니다. 두 시계의 차이는 따로 재지 않았으므로, 단계 경계 근처의 귀속과 "처음 본 시각"(예: TEI 1.0초, Qdrant 0.6초)은 그 차이만큼 어긋날 수 있습니다.
 - DNS는 막지 않은 유출 경로입니다. NetworkPolicy는 CoreDNS까지 허용하고 CoreDNS는 외부 이름을 상위 리졸버로 넘기므로, after에서도 파드가 외부 이름을 물으면 그 이름은 클러스터 밖으로 나갑니다(after에서는 그런 질의가 관찰되지 않았습니다). 질의 이름에 데이터를 실어 보내는 방식은 이 감사와 정책으로 막을 수 없습니다.
 - 이번 실행의 `host-images.txt`(레지스트리 digest)는 감사 직후 같은 로컬 이미지 저장소에서 기록했습니다. 이후 실행부터는 감사 스크립트가 실행 중에 기록합니다.
-- EKS 변형(VPC CNI 정책 판정 로그)은 작성만 했고 실행하지 않았습니다. 측정 전입니다.
+- EKS 변형(VPC CNI 정책 판정 로그)은 작성만 했고 실행하지 않았습니다.
 - `audit.yml`(GitHub ubuntu 러너의 kind 감사)은 2026-10-03에 한 번 끝까지 돌았고(run 37110210642, 약 1시간 53분, 커밋 이력을 정리하기 전의 SHA `9093a51`에서 실행), after는 게이트를 통과하고 leak은 실패했습니다. 다만 세 실행 모두 `llm`(llama-server) 파드가 25분 안에 Ready가 되지 않았고 로그가 비어 있어 원인을 확인하지 못했습니다. 그래서 러너 결과는 before·after 비교로 쓰지 않으며, 이 문서의 표는 그 결과가 아닙니다. 이후 실행부터는 `pods-describe.txt`를 함께 남깁니다.
 
 ## 라이선스
