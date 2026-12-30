@@ -141,9 +141,9 @@ brew uninstall colima docker kind kubernetes-cli lima
 |---|---|---|---|---|
 | embed (TEI 1.9.4) | `huggingface.co` DNS 질의 32회(그중 6회는 CoreDNS가 상위 리졸버로 넘김), TCP 443 SYN 109회(재전송 포함, 서로 다른 연결 13개, 목적지 IP 4개). 첫 SYN 1회는 클러스터 밖으로 나갔습니다(허브가 404로 응답한 로그가 남음) | 설치·기동 | 허브 모델 ID 대신 로컬 스냅숏 경로를 `--model-id`로 지정 | 0 |
 | qdrant (1.19.1) | `telemetry.qdrant.io` DNS 질의 8회(그중 2회는 상위 리졸버로 넘어감), TCP 443 SYN 1회. 이 SYN은 클러스터 밖으로 나갔습니다 | 설치 | `QDRANT__TELEMETRY_DISABLED=true` | 0 |
-| llm (llama.cpp b11347) | 관찰되지 않음 | — | 없음 | 0 |
-| rag (FastAPI 앱) | 관찰되지 않음 | — | 없음 | 0 |
-| node (containerd·kubelet) | 관찰되지 않음 | — | — | 0 |
+| llm (llama.cpp b11347) | 관찰되지 않음 | 해당 없음 | 없음 | 0 |
+| rag (FastAPI 앱) | 관찰되지 않음 | 해당 없음 | 없음 | 0 |
+| node (containerd·kubelet) | 관찰되지 않음 | 해당 없음 | 해당 없음 | 0 |
 
 | 지표 | before | after |
 |---|---:|---:|

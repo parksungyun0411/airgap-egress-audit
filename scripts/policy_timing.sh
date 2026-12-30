@@ -107,6 +107,6 @@ fi
   echo "kindnetd: $(kubectl -n kube-system get ds kindnet -o jsonpath='{.spec.template.spec.containers[0].image}')"
   echo "node image: $(docker inspect -f '{{.Config.Image}}' "$NODE")"
   echo "target: $TARGET:443, connect timeout 2s, repetitions: $REPS"
-} > "$OUT/versions.txt"
+} | sed -E 's/^([^:]+:) *$/\1 확인 불가/' > "$OUT/versions.txt" # 읽지 못한 버전을 빈칸으로 두지 않는다
 kubectl delete namespace "$NS" --wait=false >/dev/null
 echo "done: $OUT"

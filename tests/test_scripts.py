@@ -305,6 +305,20 @@ def test_teardown_fails_when_something_could_not_be_deleted(run_script, env, cod
     assert ("클러스터 airgap-audit가 없다" in done.stdout) == ("CLUSTER_ERROR" not in env)
 
 
+@pytest.mark.parametrize("script", ["audit.sh", "policy_timing.sh"])
+def test_versions_marks_values_it_could_not_read(run_script, tmp_path, script):
+    """가짜 명령은 버전을 내지 않는다. 읽지 못한 버전을 빈칸으로 남기지 않는다."""
+    out = tmp_path / "out"
+    args = ("after", out) if script == "audit.sh" else (out, "1")
+    done, _ = run_script(script, *args)
+    assert done.returncode == 0, done.stderr
+    versions = (out / "versions.txt").read_text()
+    assert "kind: 확인 불가\n" in versions
+    assert not any(line.partition(":")[2].strip() == "" for line in versions.splitlines())
+    if script == "audit.sh":
+        assert "docker: 확인 불가 (" in versions
+
+
 def test_policy_timing_keeps_tcpdump_statistics(run_script, tmp_path):
     out = tmp_path / "out"
     done, _ = run_script("policy_timing.sh", out, "1")

@@ -223,7 +223,7 @@ for c in llm embed qdrant rag; do kubectl -n "$NS" logs "deploy/$c" --timestamps
   if command -v colima >/dev/null; then echo "colima: $(colima version | head -1)"; fi
   echo "capture: $CAPTURE_IMAGE"
   echo "host: $(uname -sm)"
-} > "$OUT/versions.txt"
+} | sed -E 's/^([^:]+:) *( \(.*)?$/\1 확인 불가\2/' > "$OUT/versions.txt" # 읽지 못한 버전을 빈칸으로 두지 않는다
 docker exec "$NODE" crictl images --digests > "$OUT/images.txt"
 # 노드의 digest는 docker save로 만든 단일 플랫폼 사본 기준이라, 레지스트리 digest를 따로 남긴다.
 for img in "${IMAGES[@]}"; do
