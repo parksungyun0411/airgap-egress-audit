@@ -344,6 +344,63 @@ def test_unreadable_dns_packet_forwarded_by_coredns_fails_gate(clean_run, empty_
     assert cli.main(["gate", "--findings", findings_csv, "--allowlist", str(empty_allowlist)]) == 1
 
 
+@pytest.mark.parametrize(
+    ("log", "reasons"),
+    [
+        (None, ["first-request.json이 없다"]),
+        ('not_ready: none\n{"ingested":5}\n\n', ["/ask"]),
+        ('not_ready: none\ncurl: (22) error: 500\n\n{"answer":"a","sources":[]}\n', ["/ingest"]),
+        ('not_ready: llm-1 \n{"ingested":5}\n{"answer":"a"}\n', ["파드: llm-1"]),
+        ("not_ready: llm-1 \n\n\n", ["파드: llm-1", "/ingest", "/ask"]),
+        ('{"ingested":5}\n{"answer":"a"}\n', ["Ready 여부"]),
+        # 응답을 받다가 끊기면 curl의 오류가 같은 줄에 붙는다.
+        ('not_ready: none\n{"ingested":5}\n{"answer":"14일curl: (18) closed\n', ["/ask"]),
+    ],
+    ids=[
+        "no-file",
+        "ask-failed",
+        "ingest-failed",
+        "not-ready",
+        "nothing-worked",
+        "no-ready-line",
+        "cut-response",
+    ],
+)
+def test_run_without_working_service_is_inconclusive(clean_run, empty_allowlist, log, reasons):
+    """외부 호출이 0건이어도 서비스가 동작한 기록이 없으면 통과(0)도 위반(1)도 아니다."""
+    analyze_dir(clean_run)
+    record = clean_run / "first-request.json"
+    record.unlink()
+    if log is not None:
+        record.write_text(log)
+    out = clean_run / "gate.txt"
+    args = ["--allowlist", str(empty_allowlist), "--out", str(out)]
+    assert cli.main(["gate", "--findings", str(clean_run / "findings.csv"), *args]) == 2
+    text = out.read_text()
+    assert text.startswith("판정 불가")
+    assert len(text.splitlines()) == 1 + len(reasons)
+    assert all(r in text for r in reasons)
+
+
+def test_violation_is_still_a_failure_when_service_did_not_work(leak_run, empty_allowlist, capsys):
+    analyze_dir(leak_run)
+    (leak_run / "first-request.json").write_text("not_ready: llm-1 \n\n\n")
+    args = ["--findings", str(leak_run / "findings.csv"), "--allowlist", str(empty_allowlist)]
+    assert cli.main(["gate", *args]) == 1
+    text = capsys.readouterr().out
+    assert text.startswith("FAIL: 허용 목록 밖의 외부 호출 시도 2건")
+    assert "파드: llm-1" in text
+
+
+@pytest.mark.parametrize(("label", "code"), [("before", 1), ("after", 0), ("leak", 1)])
+def test_committed_runs_keep_their_verdict(tmp_path, label, code):
+    """커밋된 세 실행은 모든 파드가 Ready였고 첫 요청이 성공해, 서비스 확인을 더해도 판정이 같다."""
+    run = REPORTS / "kind-20261003" / label
+    out = tmp_path / "gate.txt"
+    assert cli.main(["gate", "--findings", str(run / "findings.csv"), "--out", str(out)]) == code
+    assert out.read_text() == (run / "gate.txt").read_text()
+
+
 def test_allowlist_can_accept_a_known_destination(leak_run, tmp_path):
     analyze_dir(leak_run)
     allow = tmp_path / "allow.toml"

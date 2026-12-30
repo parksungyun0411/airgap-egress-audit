@@ -2,6 +2,7 @@
 # kind 클러스터 하나를 새로 만들어 RAG 스택을 설치하고, 설치·기동·첫 요청·유휴 네 단계 동안
 # 밖으로 나가려는 시도를 기록한다.
 #   scripts/audit.sh <before|after|leak> <out-dir>
+# 앱이 Ready가 아니거나 첫 요청이 실패했는데 외부 호출도 없으면 종료 코드 2(판정 불가)로 끝난다.
 # 환경변수: IDLE_SECONDS(기본 600), KEEP_CLUSTER=1(끝나고 클러스터를 남김), TEI_IMAGE(amd64용 태그 등)
 set -euo pipefail
 
@@ -152,6 +153,8 @@ log "기동 대기"
 NOT_READY=""
 if ! kubectl -n "$NS" wait --for=condition=Ready pods --all --timeout=1500s >/dev/null; then
   NOT_READY="$(kubectl -n "$NS" get pods --no-headers | awk '$2 !~ /^1\/1$/ {print $1}' | tr '\n' ' ')"
+  # 기다리기는 실패했는데 그사이 모두 Ready가 되어 이름이 비어도 실패로 남긴다.
+  NOT_READY="${NOT_READY:-unknown}"
   log "Ready가 되지 않은 파드: $NOT_READY"
 fi
 T_READY="$(now)"
@@ -160,14 +163,17 @@ log "첫 요청"
 kubectl -n "$NS" port-forward svc/rag 18000:8000 >/dev/null 2>&1 &
 PIDS+=($!)
 sleep 3
+FIRST_REQUEST=ok
 {
   echo "not_ready: ${NOT_READY:-none}"
-  curl -fsS -X POST localhost:18000/ingest -H 'Content-Type: application/json' -d @"$ROOT/scripts/docs.json"
+  curl -fsS -X POST localhost:18000/ingest -H 'Content-Type: application/json' -d @"$ROOT/scripts/docs.json" \
+    || FIRST_REQUEST=failed
   echo
   curl -fsS -X POST localhost:18000/ask -H 'Content-Type: application/json' \
-    -d '{"question":"전입신고는 언제까지 해야 하나요?"}'
+    -d '{"question":"전입신고는 언제까지 해야 하나요?"}' || FIRST_REQUEST=failed
   echo
-} > "$OUT/first-request.json" 2>&1 || log "첫 요청 실패(기록은 계속한다)"
+} > "$OUT/first-request.json" 2>&1
+if [[ $FIRST_REQUEST != ok ]]; then log "첫 요청 실패(기록은 계속한다)"; fi
 T_FIRST="$(now)"
 
 log "유휴 ${IDLE_SECONDS}초"
@@ -211,5 +217,8 @@ if [[ "$CAPTURE_RUNNING" != true ]]; then
   exit 1
 fi
 uv run egress-audit analyze --run-dir "$OUT"
-uv run egress-audit gate --findings "$OUT/findings.csv" --out "$OUT/gate.txt" || true
+# before와 leak은 외부 호출이 있어 게이트가 1로 끝나는 것이 정상이다. 2(판정 불가)는 실패로 넘긴다.
+GATE=0
+uv run egress-audit gate --findings "$OUT/findings.csv" --out "$OUT/gate.txt" || GATE=$?
 log "완료: $OUT"
+if (( GATE > 1 )); then exit "$GATE"; fi

@@ -20,6 +20,10 @@ case "$name $*" in
   "uv run egress-audit "*) exec "$PYTHON" -m egressaudit.cli "${@:3}" ;;
   "docker info"*) echo x86_64 ;;
   "docker stop"*) touch "$STUB_LOG.stopped" ;;
+  "curl "*/ingest*) [[ "$FAIL_REQUEST" != ingest ]] || { echo "curl: (22) error: 500" >&2; exit 22; }
+    printf '{"ingested":5}' ;;
+  "curl "*/ask*) [[ "$FAIL_REQUEST" != ask ]] || { echo "curl: (22) error: 500" >&2; exit 22; }
+    printf '{"answer":"14일 이내","sources":["move-in"]}' ;;
   "docker inspect"*State.Running*) echo "$CAPTURE_RUNNING" ;;
   "docker logs"*)
     now="$(date +%s)"
@@ -36,10 +40,13 @@ case "$name $*" in
   "kubectl get nodes"*)
     echo '{"items":[{"status":{"addresses":[{"type":"InternalIP","address":"172.18.0.2"}]}}]}' ;;
   "kubectl get pods -A"*) echo '{"items":[]}' ;;
+  "kubectl -n rag wait"*) [[ -z "$NOT_READY_PODS" ]] ;;
+  "kubectl -n rag get pods --no-headers"*) printf '%s' "$NOT_READY_PODS" ;;
   "kubectl -n rag get pods"*) echo Running ;;
   "kubectl version"*) echo '{"serverVersion":{"gitVersion":"v0"}}' ;;
   "kubectl "*"logs probe-0") echo "delay=0s: CONNECTED" ;;
   "kubectl "*"logs probe-15") echo "$PROBE_15" ;;
+  "kubectl -n policy-timing exec"*) echo "t= 0.00s BLOCKED TimeoutError" ;;
 esac
 """
 BLOCKED = "delay=15s: BLOCKED TimeoutError"
@@ -55,13 +62,15 @@ def run_script(tmp_path):
         (stub_bin / name).chmod(0o755)
     log = tmp_path / "calls.log"
 
-    def run(script, *args, probe_15=BLOCKED, capture_running="true"):
+    def run(script, *args, probe_15=BLOCKED, capture_running="true", not_ready="", fail_request=""):
         env = os.environ | {
             "PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}",
             "PYTHON": sys.executable,
             "STUB_LOG": str(log),
             "PROBE_15": probe_15,
             "CAPTURE_RUNNING": capture_running,
+            "NOT_READY_PODS": not_ready,
+            "FAIL_REQUEST": fail_request,
             "IDLE_SECONDS": "1",
         }
         done = subprocess.run(
@@ -118,3 +127,31 @@ def test_audit_fails_when_capture_container_died(run_script, tmp_path):
     assert (out / "capture-stderr.txt").exists()
     assert not (out / "findings.csv").exists()
     assert not (out / "gate.txt").exists()
+
+
+@pytest.mark.parametrize(
+    ("broken", "reason"),
+    [
+        ({"not_ready": "llm-1 0/1 Running 0 25m\n"}, "Ready가 되지 않은 파드: llm-1"),
+        # 기다리는 동안에는 Ready가 아니었지만 목록을 뽑을 때는 모두 1/1인 경우
+        ({"not_ready": "llm-1 1/1 Running 0 25m\n"}, "Ready가 되지 않은 파드: unknown"),
+        ({"fail_request": "ingest"}, "/ingest"),
+        ({"fail_request": "ask"}, "/ask"),
+    ],
+    ids=["not-ready", "ready-late", "ingest-failed", "ask-failed"],
+)
+def test_audit_is_inconclusive_when_service_did_not_work(run_script, tmp_path, broken, reason):
+    """앱이 뜨지 않아 외부 호출이 없던 실행이 "외부 호출 0건"으로 통과하면 안 된다."""
+    out = tmp_path / "out"
+    done, _ = run_script("audit.sh", "after", out, **broken)
+    assert done.returncode == 2, done.stderr
+    gate = (out / "gate.txt").read_text()
+    assert gate.startswith("판정 불가") and reason in gate
+
+
+def test_policy_timing_keeps_tcpdump_statistics(run_script, tmp_path):
+    out = tmp_path / "out"
+    done, _ = run_script("policy_timing.sh", out, "1")
+    assert done.returncode == 0, done.stderr
+    assert "vetha In" in (out / "capture.txt").read_text()
+    assert "0 packets dropped by kernel" in (out / "capture-stderr.txt").read_text()

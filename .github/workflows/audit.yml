@@ -52,7 +52,10 @@ jobs:
       - name: 게이트 — after는 통과, leak은 실패해야 한다
         run: |
           uv run egress-audit gate --findings "results/$RUN_ID/after/findings.csv"
-          if uv run egress-audit gate --findings "results/$RUN_ID/leak/findings.csv"; then
-            echo "::error::일부러 넣은 누출을 게이트가 잡지 못했다"
+          # 1은 외부 호출을 잡은 것이고, 2는 서비스가 동작하지 않아 판정할 수 없다는 뜻이다.
+          code=0
+          uv run egress-audit gate --findings "results/$RUN_ID/leak/findings.csv" || code=$?
+          if [ "$code" -ne 1 ]; then
+            echo "::error::일부러 넣은 누출을 게이트가 잡지 못했다(종료 코드 $code)"
             exit 1
           fi

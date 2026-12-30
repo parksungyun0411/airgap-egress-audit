@@ -82,7 +82,9 @@ for i in $(seq 1 "$REPS"); do
 done
 
 sleep 2
-docker logs policy-capture > "$OUT/capture.txt" 2>/dev/null
+# tcpdump는 끝날 때 받은 패킷 수와 커널이 버린 패킷 수를 stderr로 찍는다. 멈춘 뒤에 로그를 옮긴다.
+docker stop policy-capture >/dev/null
+docker logs policy-capture > "$OUT/capture.txt" 2> "$OUT/capture-stderr.txt"
 docker rm -f policy-capture >/dev/null
 {
   echo "kind: $(kind version)"

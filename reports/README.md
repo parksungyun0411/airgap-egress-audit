@@ -12,7 +12,7 @@ reports/
 │       ├── capture-stderr.txt # tcpdump가 끝날 때 찍은 통계(커널이 버린 패킷 수 등, kind-20261003 이후 실행부터)
 │       ├── coredns.log        # CoreDNS log 플러그인 질의 기록
 │       ├── findings.csv       # 분석 결과(아래 열 설명)
-│       ├── gate.txt           # 허용 목록 비교 결과
+│       ├── gate.txt           # 허용 목록 비교 결과(PASS, FAIL, 판정 불가)
 │       ├── policy-check.txt   # 기본 거부 정책 자체 점검(0초·15초)
 │       ├── stages.json        # 단계 경계 시각(unix 초)
 │       ├── pods.jsonl         # 5초마다 찍은 파드 IP
@@ -22,12 +22,12 @@ reports/
 │       ├── host-images.txt    # 호스트 docker 기준 레지스트리 digest
 │       ├── kind-cluster.yaml  # 클러스터 생성에 쓴 kind 설정(호스트 경로는 <repo>로 바꿈)
 │       ├── values.yaml        # 설치에 쓴 Helm 값 전체
-│       ├── first-request.json # 첫 요청(ingest·ask) 응답
+│       ├── first-request.json # Ready가 되지 않은 파드와 첫 요청(ingest·ask) 응답. 게이트가 서비스가 동작했는지 볼 때 읽음
 │       ├── pods-describe.txt  # 파드 상태(kind-20261003 이후 실행부터)
 │       └── log-*.txt          # 구성 요소 로그
 └── policy-timing-<날짜>/      # 정책 반영 지연과 새 파드 틈을 나눈 시험(scripts/policy_timing.sh)
     ├── REPORT.md              # 절차와 결과
-    └── cluster-*/             # 클러스터마다 A-existing-pod.txt, B-new-pods.txt, capture.txt, versions.txt
+    └── cluster-*/             # 클러스터마다 A-existing-pod.txt, B-new-pods.txt, capture.txt, versions.txt. 2026-12-30 이후 실행부터 capture-stderr.txt
 ```
 
 `findings.csv` 열:

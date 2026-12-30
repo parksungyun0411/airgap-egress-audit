@@ -33,6 +33,7 @@ push마다 도는 CI는 커밋한 감사 기록을 다시 분석해 게이트를
 - 단계 구분: 설치(helm → 컨테이너 Running), 기동(→ Ready), 첫 요청(문서 적재·질의), 유휴(기본 600초)
 - 분석기 `egress-audit analyze`: 파드 IP와 DNS 응답으로 시도를 구성 요소·단계·목적지에 귀속하고, 클러스터 밖으로 실제로 나갔는지(TCP·UDP는 노드 eth0의 NAT 사본, DNS는 CoreDNS가 상위 리졸버로 넘긴 질의)까지 구분
 - 회귀 게이트 `egress-audit gate`: `policy/allowlist.toml` 밖의 외부 호출이 있으면 실패, 허용 목록이 비어 있으면 0건 요구. 캡처에 패킷이나 DNS 질의가 하나도 없거나 마지막 패킷이 유휴 관찰이 끝난 시각보다 30초 넘게 앞서면 앞 단계인 `egress-audit analyze`가 실패해, 캡처가 돌지 않았거나 도중에 끊긴 실행이 0건으로 통과하지 않음
+- 판정 불가 처리: 외부 호출이 0건이어도 Ready가 되지 않은 파드가 있거나 첫 요청(문서 적재·질의)의 응답이 없으면, 게이트가 통과 대신 "판정 불가"(종료 코드 2)로 끝남. 앱이 뜨지 않아 호출이 없던 것과 설정으로 없앤 것을 구분하기 위한 것으로, 실행 기록 `first-request.json`을 보고 판단
 - 정책 자체 점검: 실행마다 기본 거부 네임스페이스에서 기동 직후(0초)와 15초 뒤의 연결을 시도해 정책 적용 여부를 기록하고, 15초 뒤의 연결이 막히지 않으면 감사를 중단. 별도 시험(`scripts/policy_timing.sh`)으로 정책 반영 지연과 새 파드 틈을 나눠 확인
 - 완화(after)와 일부러 넣은 누출(leak) 설정, before·after·leak 비교 리포트 생성
 - CI: push마다 lint·pytest(합성 누출 픽스처 포함)·커밋된 최신 감사 결과에 대한 게이트·Helm 검증, kind 감사 전체는 수동 실행 워크플로
@@ -89,7 +90,7 @@ helm template rag charts/rag-stack | kubeconform -strict -summary
 
 `uv sync`가 개발 도구(pytest, ruff)를 dev 의존성 그룹으로 함께 설치합니다. `uv run --extra dev pytest -q`처럼 extra로 불러도 됩니다.
 
-테스트는 `tests/fixtures/`의 합성 캡처로 분석기와 게이트를 검증합니다. 깨끗한 캡처에 누출 패킷(`leak-lines.txt`, 문서용 예약 도메인·주소)을 일부러 덧붙이면 게이트가 실패하는지도 확인합니다. 합성 데이터는 측정 결과가 아닙니다. 감사 스크립트는 docker·kind·kubectl 등을 가짜 명령으로 바꿔 돌려, 정책이 적용되지 않았거나 캡처 컨테이너가 먼저 멈췄을 때 중단하는지 봅니다(`tests/test_scripts.py`).
+테스트는 `tests/fixtures/`의 합성 캡처로 분석기와 게이트를 검증합니다. 깨끗한 캡처에 누출 패킷(`leak-lines.txt`, 문서용 예약 도메인·주소)을 일부러 덧붙이면 게이트가 실패하는지도 확인합니다. 합성 데이터는 측정 결과가 아닙니다. 감사 스크립트는 docker·kind·kubectl 등을 가짜 명령으로 바꿔 돌려, 정책이 적용되지 않았거나 캡처 컨테이너가 먼저 멈췄을 때 중단하는지, 파드가 Ready가 되지 않거나 첫 요청이 실패했을 때 판정 불가로 끝나는지 봅니다(`tests/test_scripts.py`).
 
 ### kind 감사
 
@@ -110,6 +111,8 @@ RUN_ID=kind-$(date -u +%Y%m%d) IDLE_SECONDS=600 scripts/run_all.sh before after 
 uv run egress-audit gate --findings results/<run-id>/after/findings.csv
 ```
 
+게이트의 종료 코드는 0(통과), 1(허용 목록 밖의 외부 호출), 2(외부 호출은 없지만 서비스가 동작한 것을 확인하지 못해 판정 불가)입니다. `scripts/audit.sh`는 1이면 기록을 마치고 정상 종료하지만(before와 leak은 1이 나와야 하므로), 2이면 같은 코드로 실패하고 `scripts/run_all.sh`도 거기서 멈춥니다.
+
 colima VM의 커널에는 `nfnetlink_queue` 모듈이 기본으로 올라와 있지 않습니다. kindnet의 정책 엔진이 이 모듈을 쓰기 때문에, `scripts/audit.sh`가 모듈을 올리고 kindnet을 다시 띄운 뒤 정책 자체 점검을 기록합니다.
 
 설치한 도구 정리:
@@ -125,7 +128,7 @@ brew uninstall colima docker kind kubernetes-cli lima
 | 워크플로 | 시점 | 내용 |
 |---|---|---|
 | `ci.yml` | push·PR | ruff, pytest(누출 픽스처 포함), 커밋된 최신 `reports/kind-*/after`에 대한 게이트, Helm lint·kubeconform, hadolint, shellcheck, actionlint |
-| `audit.yml` | 수동 | ubuntu 러너의 kind에서 before·after·leak 감사, after는 통과하고 leak은 실패해야 성공. 한 번 실행에 약 2시간이 걸려 push마다 돌리지 않습니다 |
+| `audit.yml` | 수동 | ubuntu 러너의 kind에서 before·after·leak 감사, after는 게이트를 통과하고 leak은 외부 호출로 걸려야(종료 코드 1) 성공. 서비스가 뜨지 않아 판정 불가가 된 실행은 워크플로도 실패. 한 번 실행에 약 2시간이 걸려 push마다 돌리지 않습니다 |
 | `deploy-eks.yml` | 수동 | EKS 변형 배포(작성만 했고 실행하지 않았습니다) |
 
 ## 평가
@@ -202,7 +205,8 @@ airgap-egress-audit/
 - 유휴 600초 동안 관찰되지 않았다는 것은 호출이 없다는 증명이 아닙니다. 하루 단위 주기 작업, 특정 요청이나 오류에서만 생기는 호출, 버전 확인 같은 드문 동작은 놓칠 수 있습니다.
 - 시험한 구성 요소는 llama.cpp `llama-server` b11347, Text Embeddings Inference 1.9.4(arm64 CPU 이미지), Qdrant 1.19.1, 직접 만든 FastAPI 앱(qdrant-client 1.19.1, httpx 0.28.1)뿐입니다. 다른 버전이나 vLLM·Ollama 같은 다른 런타임에는 결과를 일반화할 수 없습니다.
 - 캡처는 IPv4의 TCP SYN과 UDP만 봅니다. IPv6, ICMP, 이미 맺어진 연결 위로 보내는 데이터는 기록하지 않습니다.
-- 캡처가 끝까지 돌았는지는 캡처 컨테이너의 상태와 마지막 패킷의 시각으로만 봅니다. 도중에 잠깐 끊겼다가 이어진 구간은 찾지 못하고, 커널이 버린 패킷 수(`capture-stderr.txt`)는 기록만 하고 판정에 쓰지 않습니다. 이 통계는 2026-12-30에 추가한 것이라 커밋된 세 실행에는 없습니다. 같은 날 넣은 정책 미적용 중단과 함께 가짜 명령을 쓴 테스트로만 확인했고, 실제 클러스터에서 다시 돌려 보지는 않았습니다.
+- 캡처가 끝까지 돌았는지는 캡처 컨테이너의 상태와 마지막 패킷의 시각으로만 봅니다. 도중에 잠깐 끊겼다가 이어진 구간은 찾지 못하고, 커널이 버린 패킷 수(`capture-stderr.txt`)는 기록만 하고 판정에 쓰지 않습니다. 이 통계는 2026-12-30에 추가한 것이라 커밋된 세 실행에는 없습니다. 같은 날 넣은 정책 미적용 중단, 판정 불가 처리와 함께 가짜 명령을 쓴 테스트로만 확인했고, 실제 클러스터에서 다시 돌려 보지는 않았습니다.
+- 서비스가 동작했는지는 기동 뒤의 Ready 여부와 첫 요청 한 번(문서 적재·질의)으로만 봅니다. 답변 내용이 맞는지는 보지 않고, 유휴 관찰 도중에 죽은 파드는 `pods-describe.txt`에 남을 뿐 판정에 쓰지 않습니다. 커밋된 세 실행은 모든 파드가 Ready였고 두 요청에 응답한 기록이 있어, 이 기준으로 다시 판정해도 결과가 같습니다(before 실패 6행, after 통과, leak 실패 3행. `tests/test_audit.py`에서 확인).
 - 캡처 필터는 컨트롤 플레인 포트(TCP 6443·10250·2379·2380·2381·10257·10259)와 UDP 8472를 목적지와 관계없이 뺍니다. 이 포트로 가는 외부 연결과, 노드 네트워크 네임스페이스 밖에서 일어나는 송출(docker 데몬, colima VM, docker 내장 DNS의 상위 질의)은 보이지 않습니다.
 - kind 감사는 한 번씩만 실행했습니다(before·after·leak 각 1회). 새 파드 틈은 클러스터 2개, 파드 16개에서 재현했지만 원인은 확인하지 않았고, 그 길이는 0.5초 간격 시도로만 쟀습니다.
 - 단계 경계(`stages.json`)는 macOS 호스트 시계로, 패킷 시각은 colima VM 시계로 찍습니다. 두 시계의 차이는 따로 재지 않았으므로, 단계 경계 근처의 귀속과 "처음 본 시각"(예: TEI 1.0초, Qdrant 0.6초)은 그 차이만큼 어긋날 수 있습니다.
@@ -210,7 +214,7 @@ airgap-egress-audit/
 - 분석기는 CoreDNS가 밖으로 보낸 질의를 종류와 관계없이 셉니다. CoreDNS가 감사 도중 다시 뜨면 스스로 보내는 HINFO 질의(기동 직후 `coredns.log`에 남는 것)도 `kube-system/coredns` 행으로 잡혀 게이트가 실패합니다. 커밋된 세 실행에서는 캡처를 시작하기 전에 CoreDNS 재시작이 끝나 이런 행이 없습니다.
 - 이번 실행의 `host-images.txt`(레지스트리 digest)는 감사 직후 같은 로컬 이미지 저장소에서 기록했습니다. 이후 실행부터는 감사 스크립트가 실행 중에 기록합니다.
 - EKS 변형(VPC CNI 정책 판정 로그)은 작성만 했고 실행하지 않았습니다.
-- `audit.yml`(GitHub ubuntu 러너의 kind 감사)은 2026-10-03에 한 번 끝까지 돌았고(run 37110210642, 약 1시간 53분, 커밋 이력을 정리하기 전의 SHA `9093a51`에서 실행), after는 게이트를 통과하고 leak은 실패했습니다. 다만 세 실행 모두 `llm`(llama-server) 파드가 25분 안에 Ready가 되지 않았고 로그가 비어 있어 원인을 확인하지 못했습니다. 그래서 러너 결과는 before·after 비교로 쓰지 않으며, 이 문서의 표는 그 결과가 아닙니다. 이후 실행부터는 `pods-describe.txt`를 함께 남깁니다.
+- `audit.yml`(GitHub ubuntu 러너의 kind 감사)은 2026-10-03에 한 번 끝까지 돌았고(run 37110210642, 약 1시간 53분, 커밋 이력을 정리하기 전의 SHA `9093a51`에서 실행), 당시 게이트로 after는 통과하고 leak은 실패했습니다. 다만 세 실행 모두 `llm`(llama-server) 파드가 25분 안에 Ready가 되지 않았고 로그가 비어 있어 원인을 확인하지 못했습니다. 그때의 게이트는 서비스가 동작했는지 보지 않았습니다. 지금 기준으로는 이 after가 통과가 아니라 판정 불가이고, 워크플로도 실패로 끝나야 합니다. 러너의 원자료는 저장소에 없어 다시 판정해 보지는 않았습니다. 러너 결과는 before·after 비교로 쓰지 않으며, 이 문서의 표는 그 결과가 아닙니다. `llm`이 러너에서 Ready가 되지 않는 원인을 고치기 전에는 이 워크플로를 다시 돌려도 같은 이유로 실패할 수 있습니다. 이후 실행부터는 `pods-describe.txt`를 함께 남깁니다.
 
 ## AI 도구 사용
 
