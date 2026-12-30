@@ -147,6 +147,7 @@ def run_section(label: str, run_dir: Path, out: Path) -> list[str]:
     lines += ["게이트:", "", "```text", gate, "```", ""]
     for name in RAW_FILES:
         src = run_dir / name
+        (out / label / name).unlink(missing_ok=True)  # 이전 리포트의 원자료가 섞이지 않게
         if src.exists():
             (out / label).mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, out / label / name)

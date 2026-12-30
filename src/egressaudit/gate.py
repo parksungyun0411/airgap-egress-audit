@@ -37,7 +37,10 @@ def check(rows: list[dict], rules: list[dict]) -> list[dict]:
 
 def read_findings(path: Path) -> list[dict]:
     with path.open(newline="") as f:
-        return list(csv.DictReader(f))
+        reader = csv.DictReader(f)
+        if not reader.fieldnames:  # 0행으로 읽으면 "외부 호출 0건"이 된다
+            raise ValueError(f"{path}가 비어 있다(머리글도 없다)")
+        return list(reader)
 
 
 def service_problems(path: Path) -> list[str]:

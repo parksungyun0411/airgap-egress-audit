@@ -8,6 +8,11 @@ on:
 permissions:
   contents: read
 
+# 기본 셸에는 pipefail이 없어 파이프 앞쪽 명령의 실패가 가려진다.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   python:
     runs-on: ubuntu-latest

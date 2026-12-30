@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # kind 클러스터 하나를 새로 만들어 RAG 스택을 설치하고, 설치·기동·첫 요청·유휴 네 단계 동안
 # 밖으로 나가려는 시도를 기록한다.
-#   scripts/audit.sh <before|after|leak> <out-dir>
+#   scripts/audit.sh <before|after|leak> <out-dir>   # out-dir에 남은 이전 실행의 결과는 지우고 시작한다
 # 앱이 Ready가 아니거나 첫 요청이 실패했는데 외부 호출도 없으면 종료 코드 2(판정 불가)로 끝난다.
 # 환경변수: IDLE_SECONDS(기본 600), KEEP_CLUSTER=1(끝나고 클러스터를 남김), TEI_IMAGE(amd64용 태그 등),
 #   RUNNING_TIMEOUT(설치 뒤 모든 파드가 Running이 될 때까지 기다리는 초, 기본 300)
@@ -16,6 +16,24 @@ RUNNING_TIMEOUT="${RUNNING_TIMEOUT:-300}"
 NODE="${CLUSTER}-control-plane"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CAPTURE_IMAGE="nicolaka/netshoot@sha256:b09d9b21381f47a79b3cbcb30da25266dc17186ea00ae65e99fdc51396f48e70"
+
+VALUES=(-f "$ROOT/charts/rag-stack/values.yaml")
+case "$PROFILE" in
+  before) ;;
+  after) VALUES+=(-f "$ROOT/charts/rag-stack/values-after.yaml") ;;
+  leak) VALUES+=(-f "$ROOT/charts/rag-stack/values-after.yaml" -f "$ROOT/charts/rag-stack/values-leak.yaml") ;;
+  *) echo "알 수 없는 프로필: $PROFILE" >&2; exit 2 ;;
+esac
+
+mkdir -p "$OUT"
+OUT="$(cd "$OUT" && pwd)"
+# 이 스크립트가 쓰는 파일을 먼저 지운다. 도중에 멈췄을 때 남은 이전 결과가 새 결과로 읽히지 않게 한다.
+for f in kind-cluster.yaml policy-check.txt meta.json pods.jsonl first-request.json stages.json \
+  capture.txt capture-stderr.txt coredns.log values.yaml pods-describe.txt log-llm.txt log-embed.txt \
+  log-qdrant.txt log-rag.txt versions.txt images.txt host-images.txt findings.csv gate.txt; do
+  rm -f "$OUT/$f"
+done
+
 ARCH="$(docker info --format '{{.Architecture}}' | sed 's/aarch64/arm64/; s/x86_64/amd64/')"
 # TEI의 CPU 이미지는 아키텍처마다 태그가 다르다.
 TEI_TAG="cpu-1.9.4"
@@ -27,18 +45,8 @@ IMAGES=(
   qdrant/qdrant:v1.19.1
   airgap-rag-app:0.1.0
 )
-
-VALUES=(-f "$ROOT/charts/rag-stack/values.yaml")
-case "$PROFILE" in
-  before) ;;
-  after) VALUES+=(-f "$ROOT/charts/rag-stack/values-after.yaml") ;;
-  leak) VALUES+=(-f "$ROOT/charts/rag-stack/values-after.yaml" -f "$ROOT/charts/rag-stack/values-leak.yaml") ;;
-  *) echo "알 수 없는 프로필: $PROFILE" >&2; exit 2 ;;
-esac
 VALUES+=(--set "components.embed.image=$TEI_IMAGE")
 
-mkdir -p "$OUT"
-OUT="$(cd "$OUT" && pwd)"
 now() { python3 -c 'import time; print(f"{time.time():.3f}")'; }
 log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
@@ -47,7 +55,9 @@ cleanup() {
   # bash 4.3 이하(macOS 기본 bash 3.2)는 set -u에서 빈 배열을 펼치면 멈춰, 뒤의 정리를 건너뛴다.
   for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
   docker rm -f egress-capture >/dev/null 2>&1 || true
-  if [[ "${KEEP_CLUSTER:-0}" != 1 ]]; then kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true; fi
+  if [[ "${KEEP_CLUSTER:-0}" != 1 ]]; then
+    kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || echo "클러스터 ${CLUSTER}를 지우지 못했다." >&2
+  fi
 }
 trap cleanup EXIT
 
@@ -223,13 +233,17 @@ done > "$OUT/host-images.txt"
 # 11. 분석과 게이트
 cd "$ROOT"
 if [[ "$CAPTURE_RUNNING" != true ]]; then
-  rm -f "$OUT/findings.csv" "$OUT/gate.txt"
   echo "캡처 컨테이너가 유휴 관찰이 끝나기 전에 멈췄다($OUT/capture-stderr.txt). 분석하지 않는다." >&2
   exit 1
 fi
 uv run egress-audit analyze --run-dir "$OUT"
-# before와 leak은 외부 호출이 있어 게이트가 1로 끝나는 것이 정상이다. 2(판정 불가)는 실패로 넘긴다.
+# before와 leak은 외부 호출이 있어 게이트가 1로 끝나는 것이 정상이다. 2(판정 불가)와 3(게이트 오류)은
+# 실패로 넘긴다. uv나 파이썬이 뜨지 못한 1은 판정이 아니므로 판정 파일이 있는지도 본다.
 GATE=0
 uv run egress-audit gate --findings "$OUT/findings.csv" --out "$OUT/gate.txt" || GATE=$?
-log "완료: $OUT"
 if (( GATE > 1 )); then exit "$GATE"; fi
+if [[ ! -s "$OUT/gate.txt" ]]; then
+  echo "게이트가 판정을 남기지 못했다(종료 코드 $GATE)." >&2
+  exit 1
+fi
+log "완료: $OUT"

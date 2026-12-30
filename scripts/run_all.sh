@@ -8,6 +8,8 @@ RUN_ID="${RUN_ID:-kind-$(date -u +%Y%m%d)}"
 PROFILES=("${@:-before after leak}")
 read -r -a PROFILES <<< "${PROFILES[*]}"
 
+# 앞의 감사가 멈추면 뒤의 것은 시작하지 않으므로, 이번에 돌릴 것의 이전 결과를 먼저 모두 지운다.
+for p in "${PROFILES[@]}"; do rm -rf "$ROOT/results/$RUN_ID/${p:?}"; done
 for p in "${PROFILES[@]}"; do
   "$ROOT/scripts/audit.sh" "$p" "$ROOT/results/$RUN_ID/$p"
 done

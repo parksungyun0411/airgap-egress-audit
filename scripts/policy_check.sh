@@ -5,7 +5,9 @@
 set -uo pipefail
 
 NS=policy-check
-kubectl create namespace "$NS" >/dev/null
+# 앞선 점검의 파드가 남아 있으면 그 로그를 이번 결과로 읽게 되므로 새로 만든다.
+kubectl delete namespace "$NS" --ignore-not-found --wait >/dev/null
+kubectl create namespace "$NS" >/dev/null || exit 1
 cat <<'EOF' | kubectl -n "$NS" apply -f - >/dev/null
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

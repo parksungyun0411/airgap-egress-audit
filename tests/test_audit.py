@@ -415,6 +415,23 @@ def test_committed_runs_keep_their_verdict(tmp_path, label, code):
     assert out.read_text() == (run / "gate.txt").read_text()
 
 
+@pytest.mark.parametrize(
+    ("findings", "allowlist"),
+    [("component,stage\n", "[[allow]\n"), ("", ""), (None, "")],
+    ids=["broken-allowlist", "empty-findings", "no-findings"],
+)
+def test_gate_that_cannot_judge_has_its_own_exit_code(tmp_path, findings, allowlist):
+    """잡지 않은 예외는 종료 코드가 1이라 "외부 호출 있음"과 구분되지 않는다."""
+    if findings is not None:
+        (tmp_path / "findings.csv").write_text(findings)
+    (tmp_path / "allow.toml").write_text(allowlist)
+    (tmp_path / "gate.txt").write_text("PASS: 이전 실행의 결과\n")
+    args = ["--findings", "findings.csv", "--allowlist", "allow.toml", "--out", "gate.txt"]
+    args = [a if a.startswith("--") else str(tmp_path / a) for a in args]
+    assert cli.main(["gate", *args]) == 3
+    assert not (tmp_path / "gate.txt").exists()
+
+
 def test_allowlist_can_accept_a_known_destination(leak_run, tmp_path):
     analyze_dir(leak_run)
     allow = tmp_path / "allow.toml"
@@ -487,3 +504,7 @@ def test_report_builds_from_runs(clean_run, tmp_path):
     assert (out / "before.png").stat().st_size > 0
     assert (out / "before" / "capture.txt").exists()
     assert (out / "before" / "capture-stderr.txt").exists()
+    # 다시 만들 때 이번 실행에 없는 파일은 이전 리포트의 것을 남기지 않는다.
+    (clean_run / "capture-stderr.txt").unlink()
+    assert cli.main(["report", "--run", f"before={clean_run}", "--out", str(out)]) == 0
+    assert not (out / "before" / "capture-stderr.txt").exists()
