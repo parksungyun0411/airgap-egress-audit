@@ -42,7 +42,7 @@ case "$name $*" in
   "kubectl get pods -A"*) echo '{"items":[]}' ;;
   "kubectl -n rag wait"*) [[ -z "$NOT_READY_PODS" ]] ;;
   "kubectl -n rag get pods --no-headers"*) printf '%s' "$NOT_READY_PODS" ;;
-  "kubectl -n rag get pods"*) echo Running ;;
+  "kubectl -n rag get pods"*) echo Running; [[ -z "$PHASE" ]] || echo "$PHASE" ;;
   "kubectl version"*) echo '{"serverVersion":{"gitVersion":"v0"}}' ;;
   "kubectl "*"logs probe-0") echo "delay=0s: CONNECTED" ;;
   "kubectl "*"logs probe-15") echo "$PROBE_15" ;;
@@ -62,7 +62,15 @@ def run_script(tmp_path):
         (stub_bin / name).chmod(0o755)
     log = tmp_path / "calls.log"
 
-    def run(script, *args, probe_15=BLOCKED, capture_running="true", not_ready="", fail_request=""):
+    def run(
+        script,
+        *args,
+        probe_15=BLOCKED,
+        capture_running="true",
+        not_ready="",
+        fail_request="",
+        phase="",
+    ):
         env = os.environ | {
             "PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}",
             "PYTHON": sys.executable,
@@ -71,6 +79,8 @@ def run_script(tmp_path):
             "CAPTURE_RUNNING": capture_running,
             "NOT_READY_PODS": not_ready,
             "FAIL_REQUEST": fail_request,
+            "PHASE": phase,
+            "RUNNING_TIMEOUT": "2",
             "IDLE_SECONDS": "1",
         }
         done = subprocess.run(
@@ -147,6 +157,20 @@ def test_audit_is_inconclusive_when_service_did_not_work(run_script, tmp_path, b
     assert done.returncode == 2, done.stderr
     gate = (out / "gate.txt").read_text()
     assert gate.startswith("판정 불가") and reason in gate
+
+
+def test_audit_does_not_wait_forever_for_running(run_script, tmp_path):
+    """이미지를 못 받아 Pending에 머무는 파드. 기한이 지나면 상태를 남기고 판정 불가로 끝낸다."""
+    out = tmp_path / "out"
+    done, calls = run_script(
+        "audit.sh", "after", out, phase="Pending", not_ready="llm-1 0/1 ErrImageNeverPull 0 2s\n"
+    )
+    assert done.returncode == 2, done.stderr
+    assert "2초 안에 모든 파드가 Running이 되지 않았다" in done.stdout
+    assert "Ready가 되지 않은 파드: llm-1" in (out / "gate.txt").read_text()
+    # Ready를 25분 더 기다리지 않고, 파드 상태는 기록에 남긴다.
+    assert not any(c.startswith("kubectl -n rag wait") for c in calls)
+    assert (out / "pods-describe.txt").exists()
 
 
 def test_policy_timing_keeps_tcpdump_statistics(run_script, tmp_path):

@@ -3,7 +3,8 @@
 # 밖으로 나가려는 시도를 기록한다.
 #   scripts/audit.sh <before|after|leak> <out-dir>
 # 앱이 Ready가 아니거나 첫 요청이 실패했는데 외부 호출도 없으면 종료 코드 2(판정 불가)로 끝난다.
-# 환경변수: IDLE_SECONDS(기본 600), KEEP_CLUSTER=1(끝나고 클러스터를 남김), TEI_IMAGE(amd64용 태그 등)
+# 환경변수: IDLE_SECONDS(기본 600), KEEP_CLUSTER=1(끝나고 클러스터를 남김), TEI_IMAGE(amd64용 태그 등),
+#   RUNNING_TIMEOUT(설치 뒤 모든 파드가 Running이 될 때까지 기다리는 초, 기본 300)
 set -euo pipefail
 
 PROFILE="${1:?profile: before|after|leak}"
@@ -11,6 +12,7 @@ OUT="${2:?out dir}"
 CLUSTER="${CLUSTER:-airgap}"
 NS="${NAMESPACE:-rag}"
 IDLE_SECONDS="${IDLE_SECONDS:-600}"
+RUNNING_TIMEOUT="${RUNNING_TIMEOUT:-300}"
 NODE="${CLUSTER}-control-plane"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CAPTURE_IMAGE="nicolaka/netshoot@sha256:b09d9b21381f47a79b3cbcb30da25266dc17186ea00ae65e99fdc51396f48e70"
@@ -144,14 +146,23 @@ PIDS+=($!)
 log "설치 ($PROFILE)"
 T_INSTALL="$(now)"
 helm upgrade --install rag "$ROOT/charts/rag-stack" -n "$NS" --create-namespace "${VALUES[@]}" >/dev/null
-until kubectl -n "$NS" get pods -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}' 2>/dev/null \
-  | grep -q . && ! kubectl -n "$NS" get pods -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}' | grep -vq '^Running$'; do
+# 이미지를 못 찾거나(ErrImageNeverPull) 자리가 없으면(Pending) Running이 되지 않으므로 기한을 둔다.
+RUNNING=1
+DEADLINE=$((SECONDS + RUNNING_TIMEOUT))
+until PHASES="$(kubectl -n "$NS" get pods --request-timeout=10s \
+    -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}' 2>/dev/null)" \
+  && [[ -n "$PHASES" ]] && ! grep -vq '^Running$' <<< "$PHASES"; do
+  if ((SECONDS >= DEADLINE)); then
+    RUNNING=0
+    log "${RUNNING_TIMEOUT}초 안에 모든 파드가 Running이 되지 않았다"
+    break
+  fi
   sleep 1
 done
 T_RUNNING="$(now)"
 log "기동 대기"
 NOT_READY=""
-if ! kubectl -n "$NS" wait --for=condition=Ready pods --all --timeout=1500s >/dev/null; then
+if ((RUNNING == 0)) || ! kubectl -n "$NS" wait --for=condition=Ready pods --all --timeout=1500s >/dev/null; then
   NOT_READY="$(kubectl -n "$NS" get pods --no-headers | awk '$2 !~ /^1\/1$/ {print $1}' | tr '\n' ' ')"
   # 기다리기는 실패했는데 그사이 모두 Ready가 되어 이름이 비어도 실패로 남긴다.
   NOT_READY="${NOT_READY:-unknown}"

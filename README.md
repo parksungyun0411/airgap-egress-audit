@@ -90,7 +90,7 @@ helm template rag charts/rag-stack | kubeconform -strict -summary
 
 `uv sync`가 개발 도구(pytest, ruff)를 dev 의존성 그룹으로 함께 설치합니다. `uv run --extra dev pytest -q`처럼 extra로 불러도 됩니다.
 
-테스트는 `tests/fixtures/`의 합성 캡처로 분석기와 게이트를 검증합니다. 깨끗한 캡처에 누출 패킷(`leak-lines.txt`, 문서용 예약 도메인·주소)을 일부러 덧붙이면 게이트가 실패하는지도 확인합니다. 합성 데이터는 측정 결과가 아닙니다. 감사 스크립트는 docker·kind·kubectl 등을 가짜 명령으로 바꿔 돌려, 정책이 적용되지 않았거나 캡처 컨테이너가 먼저 멈췄을 때 중단하는지, 파드가 Ready가 되지 않거나 첫 요청이 실패했을 때 판정 불가로 끝나는지 봅니다(`tests/test_scripts.py`).
+테스트는 `tests/fixtures/`의 합성 캡처로 분석기와 게이트를 검증합니다. 깨끗한 캡처에 누출 패킷(`leak-lines.txt`, 문서용 예약 도메인·주소)을 일부러 덧붙이면 게이트가 실패하는지도 확인합니다. 합성 데이터는 측정 결과가 아닙니다. 감사 스크립트는 docker·kind·kubectl 등을 가짜 명령으로 바꿔 돌려, 정책이 적용되지 않았거나 캡처 컨테이너가 먼저 멈췄을 때 중단하는지, 파드가 기한 안에 뜨지 않거나 첫 요청이 실패했을 때 판정 불가로 끝나는지 봅니다(`tests/test_scripts.py`).
 
 ### kind 감사
 
@@ -111,7 +111,7 @@ RUN_ID=kind-$(date -u +%Y%m%d) IDLE_SECONDS=600 scripts/run_all.sh before after 
 uv run egress-audit gate --findings results/<run-id>/after/findings.csv
 ```
 
-게이트의 종료 코드는 0(통과), 1(허용 목록 밖의 외부 호출), 2(외부 호출은 없지만 서비스가 동작한 것을 확인하지 못해 판정 불가)입니다. `scripts/audit.sh`는 1이면 기록을 마치고 정상 종료하지만(before와 leak은 1이 나와야 하므로), 2이면 같은 코드로 실패하고 `scripts/run_all.sh`도 거기서 멈춥니다.
+게이트의 종료 코드는 0(통과), 1(허용 목록 밖의 외부 호출), 2(외부 호출은 없지만 서비스가 동작한 것을 확인하지 못해 판정 불가)입니다. `scripts/audit.sh`는 1이면 기록을 마치고 정상 종료하지만(before와 leak은 1이 나와야 하므로), 2이면 같은 코드로 실패하고 `scripts/run_all.sh`도 거기서 멈춥니다. 설치 뒤 `RUNNING_TIMEOUT`초(기본 300) 안에 모든 파드가 Running이 되지 않거나 그 뒤 25분 안에 Ready가 되지 않으면, 더 기다리지 않고 나머지 단계를 기록한 뒤 판정합니다. 그때의 파드 상태는 `pods-describe.txt`에 남습니다.
 
 colima VM의 커널에는 `nfnetlink_queue` 모듈이 기본으로 올라와 있지 않습니다. kindnet의 정책 엔진이 이 모듈을 쓰기 때문에, `scripts/audit.sh`가 모듈을 올리고 kindnet을 다시 띄운 뒤 정책 자체 점검을 기록합니다.
 
