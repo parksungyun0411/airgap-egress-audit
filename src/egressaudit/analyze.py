@@ -117,7 +117,7 @@ def external_names(
     known = {namespace, *K8S_NAMESPACES, *namespaces}
     ns_suffix = "." + CLUSTER_SUFFIXES[0].format(ns=namespace)
     for q in qnames:
-        name = _strip_host_search(q.rstrip(".").lower(), host_search)
+        name = _strip_host_search(q.rstrip(".").lower() or ".", host_search)
         if name.endswith((".in-addr.arpa", ".ip6.arpa")):
             continue
         if name.endswith(ns_suffix):
@@ -138,7 +138,7 @@ def canonical_name(
     한 외부 이름에 대해 그대로 묻는 것, 클러스터 검색 도메인 세 가지를 붙인 것,
     노드 검색 도메인을 붙인 것을 모두 같은 이름의 시도로 센다.
     """
-    name = _strip_host_search(qname.rstrip(".").lower(), host_search)
+    name = _strip_host_search(qname.rstrip(".").lower() or ".", host_search)
     if name in externals:
         return name
     for suffix in CLUSTER_SUFFIXES:
@@ -251,8 +251,6 @@ def findings(packets: list[Packet], ctx: Context, stages: dict) -> list[dict]:
             if ctx.internal(p.dst):
                 continue
             comp = ctx.component(p.src)
-            if p.dport == 53 and p.src in coredns_ips:
-                continue
             add(comp, p.ts, "udp", ip_names.get(p.dst, p.dst), p.dst, p.dport, left_cluster(p))
 
     # 2차: 노드 자신(containerd·kubelet)이 밖으로 보낸 것. 파드 패킷이 NAT되어 나간 사본은 뺀다.

@@ -277,6 +277,51 @@ def test_pod_dns_query_to_external_server_fails_gate(clean_run, empty_allowlist)
     assert cli.main(["gate", "--findings", findings_csv, "--allowlist", str(empty_allowlist)]) == 1
 
 
+# 질의 부분은 tcpdump 4.99.1이 실제로 찍은 형식이다(EDNS, CD 비트, 클래스, 번호로만 찍는 종류, 루트).
+@pytest.mark.parametrize(
+    ("query", "name"),
+    [
+        ("+ MX? leak.example.test. (35)", "leak.example.test"),
+        ("+ [1au] MX? leak.example.test. (46)", "leak.example.test"),
+        ("+% A? leak.example.test. (35)", "leak.example.test"),
+        ("+ Type9999? leak.example.test. (35)", "leak.example.test"),
+        ("+ NSAP_PTR? leak.example.test. (35)", "leak.example.test"),
+        ("+ TXT CHAOS? leak.example.test. (35)", "leak.example.test"),
+        ("+ MX (Class 9)? leak.example.test. (35)", "leak.example.test"),
+        ("+ [b2&3=0x140] MX? leak.example.test. (35)", "leak.example.test"),
+        ("+ NS? . (17)", "."),
+    ],
+)
+def test_any_dns_query_type_through_coredns_fails_gate(clean_run, empty_allowlist, query, name):
+    with (clean_run / "capture.txt").open("a") as f:
+        f.write(
+            f"1100.000000 vethaaaa In  IP 10.244.0.20.40101 > 10.96.0.10.53: 201{query}\n"
+            f"1100.003000 vethcccc In  IP 10.244.0.3.50000 > 192.168.5.2.53: 77{query}\n"
+            f"1100.004000 eth0  Out IP 172.18.0.2.50000 > 192.168.5.2.53: 77{query}\n"
+        )
+    assert [
+        (r["component"], r["protocol"], r["destination"], r["attempts"], r["left_cluster"])
+        for r in analyze_dir(clean_run)
+    ] == [("rag", "dns", name, 1, 1)]
+    findings_csv = str(clean_run / "findings.csv")
+    assert cli.main(["gate", "--findings", findings_csv, "--allowlist", str(empty_allowlist)]) == 1
+
+
+def test_unreadable_dns_packet_forwarded_by_coredns_fails_gate(clean_run, empty_allowlist):
+    """질의 이름을 읽지 못해도 CoreDNS가 밖으로 보낸 패킷은 상위 리졸버 주소로 센다."""
+    with (clean_run / "capture.txt").open("a") as f:
+        f.write(
+            "1100.003000 vethcccc In  IP 10.244.0.3.50000 > 192.168.5.2.53: 77+ [|domain]\n"
+            "1100.004000 eth0  Out IP 172.18.0.2.50000 > 192.168.5.2.53: 77+ [|domain]\n"
+        )
+    assert [
+        (r["component"], r["protocol"], r["destination"], r["port"], r["left_cluster"])
+        for r in analyze_dir(clean_run)
+    ] == [("kube-system/kube-dns", "udp", "192.168.5.2", 53, 1)]
+    findings_csv = str(clean_run / "findings.csv")
+    assert cli.main(["gate", "--findings", findings_csv, "--allowlist", str(empty_allowlist)]) == 1
+
+
 def test_allowlist_can_accept_a_known_destination(leak_run, tmp_path):
     analyze_dir(leak_run)
     allow = tmp_path / "allow.toml"

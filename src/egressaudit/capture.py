@@ -16,8 +16,11 @@ LINE = re.compile(
     r"(?P<dst>\d+\.\d+\.\d+\.\d+)\.(?P<dport>\d+):\s+(?P<rest>.*)$"
 )
 SYN = re.compile(r"Flags \[S\], seq (?P<seq>\d+)")
+# 질의 종류를 목록으로 거르지 않는다. 목록에 없는 종류(MX 등)가 외부 호출에서 빠지기 때문이다.
+# 201+% [1au] TXT CHAOS? version.bind. (41)
 DNS_QUERY = re.compile(
-    r"^(?P<id>\d+)\+?\s+(?:\[\S+\]\s+)?(?P<qtype>A|AAAA|PTR|CNAME|SRV|TXT|HTTPS|SVCB)\?\s+(?P<name>\S+)\s"
+    r"^(?P<id>\d+)\+?%?\s+(?:\[\S+\]\s+)*"
+    r"(?P<qtype>[\w-]+)(?:\s+(?:\w+|\(Class \d+\)))?\?\s+(?P<name>\S+)\s"
 )
 DNS_ANSWER = re.compile(r"^(?P<id>\d+)\*?-?\|?\$?\s+(?:\S+\s+)?\d+/\d+/\d+")
 A_RECORD = re.compile(r"\bA (\d+\.\d+\.\d+\.\d+)")
