@@ -16,6 +16,7 @@ from egressaudit.analyze import (
 from egressaudit.capture import parse, parse_line
 
 FIXTURES = Path(__file__).parent / "fixtures"
+REPORTS = Path(__file__).parent.parent / "reports"
 STAGES = {
     "install_start": 1000.0,
     "pods_running": 1010.0,
@@ -211,6 +212,27 @@ def test_empty_capture_fails_analyze(clean_run, capsys, keep, reason):
     assert not (clean_run / "findings.csv").exists()
 
 
+@pytest.mark.parametrize(("last_ts", "code"), [("1630.000000", 0), ("1629.000000", 1)])
+def test_capture_ending_before_idle_end_fails_analyze(clean_run, capsys, last_ts, code):
+    """캡처가 관찰 구간(idle_end 1660초)보다 30초 넘게 먼저 끝나면 0건으로 통과하면 안 된다."""
+    assert cli.main(["analyze", "--run-dir", str(clean_run)]) == 0
+    capture = clean_run / "capture.txt"
+    capture.write_text(capture.read_text().replace("1655.000000", last_ts))
+    assert cli.main(["analyze", "--run-dir", str(clean_run)]) == code
+    assert ("31초 앞서 끝났다" in capsys.readouterr().err) == bool(code)
+    assert (clean_run / "findings.csv").exists() == (not code)
+
+
+def test_real_capture_cut_to_first_lines_fails_analyze(tmp_path):
+    """커밋된 after 실행의 캡처를 앞 30줄(612초 중 약 9초)만 남기면 실패해야 한다."""
+    run = tmp_path / "after"
+    shutil.copytree(REPORTS / "kind-20261003" / "after", run)
+    assert cli.main(["analyze", "--run-dir", str(run)]) == 0
+    capture = run / "capture.txt"
+    capture.write_text("".join(capture.read_text().splitlines(keepends=True)[:30]))
+    assert cli.main(["analyze", "--run-dir", str(run)]) == 1
+
+
 def test_injected_leak_is_found_and_fails_gate(leak_run, empty_allowlist, tmp_path):
     rows = analyze_dir(leak_run)
     assert [
@@ -386,9 +408,11 @@ def test_matrix_counts_distinct_destinations():
 
 def test_report_builds_from_runs(clean_run, tmp_path):
     analyze_dir(clean_run)
+    (clean_run / "capture-stderr.txt").write_text("0 packets dropped by kernel\n")
     out = tmp_path / "report"
     assert cli.main(["report", "--run", f"before={clean_run}", "--out", str(out)]) == 0
     text = (out / "REPORT.md").read_text(encoding="utf-8")
     assert "## before" in text and "외부 목적지로 향한 시도가 관찰되지 않았다" in text
     assert (out / "before.png").stat().st_size > 0
     assert (out / "before" / "capture.txt").exists()
+    assert (out / "before" / "capture-stderr.txt").exists()

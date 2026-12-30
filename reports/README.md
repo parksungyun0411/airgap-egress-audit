@@ -9,6 +9,7 @@ reports/
 │   ├── before.png …           # 구성 요소 × 단계 히트맵
 │   └── before/ after/ leak/   # 원자료 사본
 │       ├── capture.txt        # 노드 netns tcpdump (SYN·UDP)
+│       ├── capture-stderr.txt # tcpdump가 끝날 때 찍은 통계(커널이 버린 패킷 수 등, kind-20261003 이후 실행부터)
 │       ├── coredns.log        # CoreDNS log 플러그인 질의 기록
 │       ├── findings.csv       # 분석 결과(아래 열 설명)
 │       ├── gate.txt           # 허용 목록 비교 결과

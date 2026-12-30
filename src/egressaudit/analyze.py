@@ -273,30 +273,38 @@ def findings(packets: list[Packet], ctx: Context, stages: dict) -> list[dict]:
     )
 
 
-class EmptyCaptureError(ValueError):
-    """캡처가 비어 있어 "외부 호출 0건"이라고 말할 수 없는 실행."""
+# 마지막 패킷이 관찰 구간 끝보다 이만큼 넘게 앞서면 캡처가 도중에 끊긴 것으로 본다.
+# 파드로 가는 kubelet 프로브의 SYN이 계속 잡히므로, 커밋된 세 실행에서 이웃한 패킷 사이는 길어야 5초다.
+MAX_TAIL_GAP_S = 30.0
 
 
-def check_capture(packets: list[Packet]) -> None:
-    """패킷이나 DNS 질의가 하나도 없으면 캡처가 돌지 않은 것으로 보고 실패시킨다.
+class IncompleteCaptureError(ValueError):
+    """캡처가 비었거나 도중에 끊겨 "외부 호출 0건"이라고 말할 수 없는 실행."""
+
+
+def check_capture(packets: list[Packet], idle_end: float) -> None:
+    """패킷이나 DNS 질의가 하나도 없거나, 관찰 구간이 끝나기 전에 캡처가 끊겼으면 실패시킨다.
 
     RAG 앱이 서비스 이름을 조회하므로 정상 실행에는 외부 호출이 없어도 DNS 질의가 남는다.
     """
     if not packets:
-        raise EmptyCaptureError("capture.txt에서 읽은 패킷이 0건이다")
+        raise IncompleteCaptureError("capture.txt에서 읽은 패킷이 0건이다")
     if not any(p.kind == "dns_query" for p in packets):
-        raise EmptyCaptureError(f"패킷 {len(packets)}건 가운데 DNS 질의가 0건이다")
+        raise IncompleteCaptureError(f"패킷 {len(packets)}건 가운데 DNS 질의가 0건이다")
+    gap = idle_end - max(p.ts for p in packets)
+    if gap > MAX_TAIL_GAP_S:
+        raise IncompleteCaptureError(f"마지막 패킷이 관찰 구간 끝보다 {gap:.0f}초 앞서 끝났다")
 
 
 def analyze_dir(run_dir: Path) -> list[dict]:
-    # 이전 분석 결과가 남아 있으면 캡처가 빈 실행도 게이트를 통과할 수 있다.
+    # 이전 분석 결과가 남아 있으면 캡처가 비었거나 끊긴 실행도 게이트를 통과할 수 있다.
     (run_dir / "findings.csv").unlink(missing_ok=True)
     meta = json.loads((run_dir / "meta.json").read_text())
     stages = json.loads((run_dir / "stages.json").read_text())
     ctx = Context.from_meta(meta)
     ctx.pods = load_pods(run_dir / "pods.jsonl")
     packets = parse((run_dir / "capture.txt").read_text().splitlines())
-    check_capture(packets)
+    check_capture(packets, stages["idle_end"])
     rows = findings(packets, ctx, stages)
     with (run_dir / "findings.csv").open("w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=FINDING_COLUMNS)

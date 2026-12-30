@@ -41,7 +41,8 @@ log() { echo "[$(date -u +%H:%M:%S)] $*"; }
 
 PIDS=()
 cleanup() {
-  for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null || true; done
+  # bash 4.3 이하(macOS 기본 bash 3.2)는 set -u에서 빈 배열을 펼치면 멈춰, 뒤의 정리를 건너뛴다.
+  for p in ${PIDS[@]+"${PIDS[@]}"}; do kill "$p" 2>/dev/null || true; done
   docker rm -f egress-capture >/dev/null 2>&1 || true
   if [[ "${KEEP_CLUSTER:-0}" != 1 ]]; then kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true; fi
 }
@@ -88,7 +89,12 @@ kubectl -n kube-system rollout restart deploy/coredns >/dev/null
 kubectl -n kube-system rollout status deploy/coredns --timeout=120s >/dev/null
 
 # 5. 정책 자체 점검: 기본 거부 네임스페이스의 파드가 밖으로 나가지 못하는지 확인한다.
-"$ROOT/scripts/policy_check.sh" > "$OUT/policy-check.txt" 2>&1 || true
+#    세 프로필 모두 기본 거부 정책을 걸고 재므로, 정책이 먹지 않는 클러스터의 기록은 쓸 수 없다.
+if ! "$ROOT/scripts/policy_check.sh" > "$OUT/policy-check.txt" 2>&1; then
+  cat "$OUT/policy-check.txt" >&2
+  echo "기본 거부 정책이 적용된 것을 확인하지 못했다. 중단한다." >&2
+  exit 1
+fi
 log "정책 점검: $(tail -1 "$OUT/policy-check.txt")"
 
 # 6. 메타데이터
@@ -172,7 +178,10 @@ printf '{"install_start": %s, "pods_running": %s, "pods_ready": %s, "first_reque
 
 # 10. 수집
 sleep 2
-docker logs egress-capture > "$OUT/capture.txt" 2>/dev/null
+CAPTURE_RUNNING="$(docker inspect -f '{{.State.Running}}' egress-capture || true)"
+# tcpdump는 끝날 때 받은 패킷 수와 커널이 버린 패킷 수를 stderr로 찍는다. 멈춘 뒤에 로그를 옮긴다.
+docker stop egress-capture >/dev/null
+docker logs egress-capture > "$OUT/capture.txt" 2> "$OUT/capture-stderr.txt"
 kubectl -n kube-system logs -l k8s-app=kube-dns --timestamps --tail=-1 --prefix > "$OUT/coredns.log"
 helm get values rag -n "$NS" --all > "$OUT/values.yaml"
 kubectl -n "$NS" describe pods > "$OUT/pods-describe.txt" 2>&1 || true
@@ -196,6 +205,11 @@ done > "$OUT/host-images.txt"
 
 # 11. 분석과 게이트
 cd "$ROOT"
+if [[ "$CAPTURE_RUNNING" != true ]]; then
+  rm -f "$OUT/findings.csv" "$OUT/gate.txt"
+  echo "캡처 컨테이너가 유휴 관찰이 끝나기 전에 멈췄다($OUT/capture-stderr.txt). 분석하지 않는다." >&2
+  exit 1
+fi
 uv run egress-audit analyze --run-dir "$OUT"
 uv run egress-audit gate --findings "$OUT/findings.csv" --out "$OUT/gate.txt" || true
 log "완료: $OUT"

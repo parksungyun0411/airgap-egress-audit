@@ -1,6 +1,7 @@
 """egress-audit 명령.
 
-analyze  실행 폴더의 캡처를 findings.csv로 바꾼다. 패킷이나 DNS 질의가 0건이면 종료 코드 1로 끝난다.
+analyze  실행 폴더의 캡처를 findings.csv로 바꾼다. 캡처가 비었거나(패킷·DNS 질의 0건)
+         관찰 구간이 끝나기 전에 끊겼으면 종료 코드 1로 끝난다.
 gate     findings.csv를 허용 목록과 비교해 새 외부 호출이 있으면 종료 코드 1로 끝난다.
 report   여러 실행(before/after/leak)을 reports/<run-id>/REPORT.md로 묶는다.
 """
@@ -12,7 +13,7 @@ import sys
 from pathlib import Path
 
 from egressaudit import gate, report
-from egressaudit.analyze import EmptyCaptureError, analyze_dir
+from egressaudit.analyze import IncompleteCaptureError, analyze_dir
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -36,8 +37,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "analyze":
         try:
             rows = analyze_dir(args.run_dir)
-        except EmptyCaptureError as e:
-            print(f"FAIL: 캡처가 비어 판정할 수 없다: {e}", file=sys.stderr)
+        except IncompleteCaptureError as e:
+            print(f"FAIL: 캡처가 온전하지 않아 판정할 수 없다: {e}", file=sys.stderr)
             return 1
         print(f"{len(rows)} rows -> {args.run_dir / 'findings.csv'}")
         return 0

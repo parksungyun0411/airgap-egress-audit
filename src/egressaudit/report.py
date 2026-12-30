@@ -24,6 +24,7 @@ COMPONENTS = ["llm", "embed", "qdrant", "rag", "node"]
 # reports/에 같이 옮기는 원자료
 RAW_FILES = [
     "capture.txt",
+    "capture-stderr.txt",
     "coredns.log",
     "pods.jsonl",
     "stages.json",
