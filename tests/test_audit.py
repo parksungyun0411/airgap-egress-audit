@@ -85,6 +85,20 @@ def test_parse_syn_dns_query_answer_udp():
     assert parse_line("listening on any, link-type LINUX_SLL2") is None
 
 
+@pytest.mark.parametrize(
+    ("flags", "counted"),
+    [
+        # SEW는 리눅스에서 net.ipv4.tcp_ecn=1일 때의 SYN, SEWe는 AccECN의 SYN이다.
+        *[(f, True) for f in ("S", "SEW", "SE", "SW", "SEWe", "SP", "FS", "SR", "SU")],
+        *[(f, False) for f in ("S.", "S.E", "FS.", ".", "P.", "F.", "R", "none")],
+    ],
+)
+def test_every_syn_without_ack_is_counted(flags, counted):
+    """캡처 필터는 다른 플래그와 관계없이 SYN이 있고 ACK가 없는 패킷을 남긴다."""
+    p = parse_line(f"1.0 eth0 Out IP 10.0.0.1.5 > 1.1.1.1.443: Flags [{flags}], seq 7, win 1")
+    assert (p is not None and p.kind == "syn" and p.seq == 7) == counted
+
+
 # before 실행의 원자료에 실제로 나온 질의 이름들
 QNAMES = [
     "huggingface.co.rag.svc.cluster.local",

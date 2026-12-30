@@ -15,7 +15,8 @@ LINE = re.compile(
     r"(?P<src>\d+\.\d+\.\d+\.\d+)\.(?P<sport>\d+)\s+>\s+"
     r"(?P<dst>\d+\.\d+\.\d+\.\d+)\.(?P<dport>\d+):\s+(?P<rest>.*)$"
 )
-SYN = re.compile(r"Flags \[S\], seq (?P<seq>\d+)")
+# SYN이 있고 ACK(.)가 없는 플래그. 캡처 필터와 같은 조건이라 ECN을 요청하는 SYN([SEW])도 센다.
+SYN = re.compile(r"Flags \[[^\].]*S[^\].]*\], seq (?P<seq>\d+)")
 # 질의 종류를 목록으로 거르지 않는다. 목록에 없는 종류(MX 등)가 외부 호출에서 빠지기 때문이다.
 # 201+% [1au] TXT CHAOS? version.bind. (41)
 DNS_QUERY = re.compile(
