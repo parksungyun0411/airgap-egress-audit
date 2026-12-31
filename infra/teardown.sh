@@ -26,15 +26,24 @@ remove() {
 }
 
 if err="$(aws eks describe-cluster --region "$REGION" --name "$CLUSTER" 2>&1 >/dev/null)"; then
+  # 지금 kubectl 컨텍스트가 다른 클러스터를 가리킬 수 있어, 이 클러스터만 담은 임시 kubeconfig로 지운다.
+  config="$(mktemp)"
+  trap 'rm -f "$config"' EXIT
   # LoadBalancer 서비스가 남아 있으면 ELB가 클러스터 삭제 뒤에도 남는다. 먼저 정리한다.
-  helm uninstall rag -n "$NAMESPACE" 2>/dev/null || true
-  svcs="$(kubectl get svc -A -o jsonpath='{range .items[?(@.spec.type=="LoadBalancer")]}{.metadata.namespace} {.metadata.name}{"\n"}{end}')"
-  while read -r ns name; do
-    if [[ -n "$name" ]] && ! kubectl -n "$ns" delete svc "$name"; then
-      echo "지우지 못했다: 서비스 $ns/$name. ELB가 남아 있는지 직접 확인한다." >&2
-      FAILED=1
-    fi
-  done <<< "$svcs"
+  # 여기서 실패해도 과금되는 클러스터는 지운다.
+  if aws eks update-kubeconfig --region "$REGION" --name "$CLUSTER" --kubeconfig "$config" >/dev/null \
+    && { KUBECONFIG="$config" helm uninstall rag -n "$NAMESPACE" 2>/dev/null || true; } \
+    && svcs="$(KUBECONFIG="$config" kubectl get svc -A -o jsonpath='{range .items[?(@.spec.type=="LoadBalancer")]}{.metadata.namespace} {.metadata.name}{"\n"}{end}')"; then
+    while read -r ns name; do
+      if [[ -n "$name" ]] && ! KUBECONFIG="$config" kubectl -n "$ns" delete svc "$name"; then
+        echo "지우지 못했다: 서비스 $ns/$name. ELB가 남아 있는지 직접 확인한다." >&2
+        FAILED=1
+      fi
+    done <<< "$svcs"
+  else
+    echo "지우지 못했다: LoadBalancer 서비스. 클러스터에서 목록을 읽지 못했다. ELB가 남아 있는지 직접 확인한다." >&2
+    FAILED=1
+  fi
   eksctl delete cluster --region "$REGION" --name "$CLUSTER" --wait
 elif [[ "$err" == *ResourceNotFound* ]]; then
   echo "클러스터 ${CLUSTER}가 없다. 건너뛴다."

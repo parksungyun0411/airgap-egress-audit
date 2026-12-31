@@ -20,6 +20,7 @@ ROOT = Path(__file__).parent.parent
 STUB = r"""#!/usr/bin/env bash
 name="${0##*/}"
 echo "$name $*" >> "$STUB_LOG"
+case "$name" in helm | kubectl | eksctl) echo "$name $KUBECONFIG" >> "$STUB_LOG.kubeconfig" ;; esac
 if [[ "$name $*" == "kubectl "*" -- python -c "* ]]; then
   (while [[ "$1" != -c ]]; do shift; done; printf '%s' "$2" > "$STUB_LOG.probe")
 fi
@@ -63,6 +64,7 @@ case "$name $*" in
   "kubectl -n rag get pods"*)
     [[ -z "$SLOW_START" || "$(grep -c "rag get pods" "$STUB_LOG")" != 1 ]] || { echo Pending; exit; }
     echo Running; [[ -z "$PHASE" ]] || echo "$PHASE" ;;
+  "kubectl config current-context") echo "$CONTEXT" ;;
   "kubectl version"*) echo '{"serverVersion":{"gitVersion":"v0"}}' ;;
   "kubectl "*"logs probe-0") echo "delay=0s: CONNECTED" ;;
   "kubectl "*"logs probe-15") echo "$PROBE_15" ;;
@@ -78,7 +80,8 @@ case "$name $*" in
     fi ;;
   "aws eks describe-cluster"*)
     [[ -z "$CLUSTER_ERROR" ]] || { echo "An error occurred ($CLUSTER_ERROR)" >&2; exit 254; } ;;
-  "kubectl get svc -A"*) printf 'rag web\nweb api\n' ;;
+  "aws eks update-kubeconfig"*) [[ -z "$KUBECONFIG_ERROR" ]] ;;
+  "kubectl get svc -A"*) [[ -z "$SERVICES_ERROR" ]] || exit 1; printf 'rag web\nweb api\n' ;;
   "kubectl -n rag delete svc web") [[ -z "$SERVICE_STUCK" ]] ;;
   "helm uninstall"*) exit 1 ;;
   "aws ecr delete-repository"* | "aws iam delete-"*)
@@ -147,6 +150,10 @@ def run_script(tmp_path, repo):
             "CLUSTER_ERROR": "ResourceNotFoundException",
             "DELETE_ERROR": "",
             "SERVICE_STUCK": "",
+            "SERVICES_ERROR": "",
+            "KUBECONFIG_ERROR": "",
+            "KUBECONFIG": "/user/kubeconfig",
+            "CONTEXT": "kind-airgap",
             "CLUSTER_STUCK": "",
             "POD_STUCK": "",
             "SLOW_START": "",
@@ -160,7 +167,7 @@ def run_script(tmp_path, repo):
         }
         env |= stub_env
         log.write_text("")
-        for state in ["stopped", "modprobe"]:
+        for state in ["stopped", "modprobe", "kubeconfig"]:
             Path(f"{log}.{state}").unlink(missing_ok=True)
         done = subprocess.run(
             ["bash", str(repo / "scripts" / script), *map(str, args)],
@@ -195,6 +202,18 @@ def test_policy_check_exit_code(run_script, probe_15, code):
     assert done.returncode == code
     assert "delay=0s: CONNECTED" in done.stdout
     assert calls[-1].startswith("kubectl delete namespace policy-check")
+
+
+@pytest.mark.parametrize("script", ["policy_check.sh", "policy_timing.sh"])
+def test_policy_scripts_do_not_touch_another_cluster(run_script, tmp_path, script):
+    """이 스크립트들은 네임스페이스를 지우고 새로 만든다. 감사용 kind 클러스터에서만 그렇게 한다."""
+    args = (tmp_path / "out", "1") if script == "policy_timing.sh" else ()
+    done, calls = run_script(script, *args, CONTEXT="production")
+    assert done.returncode == 1
+    assert "kind-airgap" in done.stderr and "production" in done.stderr
+    assert calls == ["kubectl config current-context"]
+    done, _ = run_script(script, *args, CONTEXT="kind-other", CLUSTER="other")
+    assert done.returncode == 0, done.stderr
 
 
 def test_policy_check_runs_every_step_in_order(run_script):
@@ -249,7 +268,8 @@ def test_policy_check_does_not_judge_by_the_pod_of_an_earlier_run(run_script):
     """네임스페이스가 남아 있으면 예전 파드의 로그가 이번 결과로 읽힌다."""
     done, calls = run_script("policy_check.sh", NAMESPACE_EXISTS="1")
     assert done.returncode != 0
-    assert calls[0] == "kubectl delete namespace policy-check --ignore-not-found --wait"
+    # 컨텍스트를 확인한 다음 남은 것부터 지운다.
+    assert calls[1] == "kubectl delete namespace policy-check --ignore-not-found --wait"
     assert not any(" logs " in c for c in calls)
 
 
@@ -674,6 +694,34 @@ def test_teardown_reports_a_service_it_could_not_delete(run_script):
     assert "지우지 못했다: 서비스 rag/web." in done.stderr and "web/api" not in done.stderr
     # 하나를 지우지 못해도 나머지를 지우고 남은 자원을 보여 준다.
     assert in_order(calls, "delete svc api", "eksctl delete cluster", "cloudformation list-stacks")
+
+
+def test_teardown_touches_only_this_cluster(run_script, tmp_path):
+    """지금 kubectl이 다른 클러스터를 가리키고 있어도 그쪽의 릴리스와 서비스를 지우지 않는다."""
+    env = {"CLUSTER_ERROR": "", "AWS_REGION": "us-east-1", "EKS_CLUSTER_NAME": "mine"}
+    done, calls = run_script("../infra/teardown.sh", **env)
+    assert done.returncode == 0, done.stderr
+    prefix = "aws eks update-kubeconfig --region us-east-1 --name mine --kubeconfig "
+    (config,) = [call.removeprefix(prefix) for call in calls if call.startswith(prefix)]
+    used = [
+        line.split(" ") for line in (tmp_path / "calls.log.kubeconfig").read_text().splitlines()
+    ]
+    assert {path for name, path in used if name in ("helm", "kubectl")} == {config}
+    assert config != "/user/kubeconfig" and not Path(config).exists()
+    # eksctl은 지운 클러스터의 접속 정보를 사용자의 kubeconfig에서 뺀다.
+    assert [path for name, path in used if name == "eksctl"] == ["/user/kubeconfig"]
+
+
+@pytest.mark.parametrize("failing", ["KUBECONFIG_ERROR", "SERVICES_ERROR"])
+def test_teardown_deletes_the_cluster_even_if_its_api_does_not_answer(run_script, failing):
+    """서비스를 정리하지 못해도 과금되는 클러스터는 지우고, 남았을 수 있는 ELB를 알린다."""
+    done, calls = run_script("../infra/teardown.sh", CLUSTER_ERROR="", **{failing: "1"})
+    assert done.returncode == 1
+    assert "지우지 못했다: LoadBalancer 서비스" in done.stderr
+    assert in_order(calls, "eksctl delete cluster", "aws cloudformation list-stacks")
+    assert not any(" delete svc " in call for call in calls)
+    if failing == "KUBECONFIG_ERROR":
+        assert not any(call.startswith(("helm", "kubectl")) for call in calls)
 
 
 def test_teardown_all_deletes_repositories_and_the_role(run_script):

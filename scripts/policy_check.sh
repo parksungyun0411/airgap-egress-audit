@@ -5,6 +5,11 @@
 set -uo pipefail
 
 NS=policy-check
+CONTEXT="$(kubectl config current-context)"
+if [[ "$CONTEXT" != "kind-${CLUSTER:-airgap}" ]]; then
+  echo "kubectl 컨텍스트가 kind-${CLUSTER:-airgap}가 아니라 ${CONTEXT:-없음}이다. 다른 클러스터의 네임스페이스를 지우지 않게 멈춘다." >&2
+  exit 1
+fi
 # 앞선 점검의 파드가 남아 있으면 그 로그를 이번 결과로 읽게 되므로 새로 만든다.
 kubectl delete namespace "$NS" --ignore-not-found --wait >/dev/null
 kubectl create namespace "$NS" >/dev/null || exit 1

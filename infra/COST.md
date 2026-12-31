@@ -7,7 +7,7 @@ EKS 변형은 아직 AWS에서 실행한 적이 없다(kind 감사는 로컬에�
 | EKS 컨트롤 플레인 | 클러스터 1개 (표준 지원 버전 1.35) | https://aws.amazon.com/eks/pricing/ | 확인 전 |
 | EC2 노드 | `m7i.xlarge` × 1 (온디맨드) | https://aws.amazon.com/ec2/pricing/on-demand/ | 확인 전 |
 | EBS | 노드 루트 볼륨 40GiB × 1 (gp3 기본값) | https://aws.amazon.com/ebs/pricing/ | 확인 전 |
-| ECR | 모델 내장 이미지 3개 저장 용량 | https://aws.amazon.com/ecr/pricing/ | 확인 전 |
+| ECR | 모델 내장 이미지 2개(`airgap-llm`, `airgap-embed`)와 RAG 앱 이미지 1개(`airgap-rag-app`)의 저장 용량 | https://aws.amazon.com/ecr/pricing/ | 확인 전 |
 | 퍼블릭 IPv4 | 노드 퍼블릭 IP 1개 | https://aws.amazon.com/vpc/pricing/ | 확인 전 |
 | 데이터 전송 | 이미지 풀, Hugging Face에서 모델 받기(빌드 러너 쪽) | https://aws.amazon.com/ec2/pricing/on-demand/ | 확인 전 |
 

@@ -13,6 +13,11 @@ NS=policy-timing
 NODE="${CLUSTER:-airgap}-control-plane"
 TARGET="${TARGET:-1.1.1.1}"
 CAPTURE_IMAGE="nicolaka/netshoot@sha256:b09d9b21381f47a79b3cbcb30da25266dc17186ea00ae65e99fdc51396f48e70"
+CONTEXT="$(kubectl config current-context || true)"
+if [[ "$CONTEXT" != "kind-${CLUSTER:-airgap}" ]]; then
+  echo "kubectl 컨텍스트가 kind-${CLUSTER:-airgap}가 아니라 ${CONTEXT:-없음}이다. 다른 클러스터의 네임스페이스를 지우지 않게 멈춘다." >&2
+  exit 1
+fi
 mkdir -p "$OUT"
 OUT="$(cd "$OUT" && pwd)"
 rm -f "$OUT"/{A-existing-pod,B-new-pods,capture,capture-stderr,versions}.txt
