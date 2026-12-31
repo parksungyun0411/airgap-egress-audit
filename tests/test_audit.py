@@ -1,15 +1,17 @@
+import json
 import shutil
 from pathlib import Path
 
 import pytest
 
-from egressaudit import cli, gate
+from egressaudit import cli, gate, report
 from egressaudit.analyze import (
     Context,
     analyze_dir,
     canonical_name,
     external_names,
     findings,
+    load_pods,
     matrix,
     stage_of,
 )
@@ -343,6 +345,35 @@ def test_any_dns_query_type_through_coredns_fails_gate(clean_run, empty_allowlis
     assert cli.main(["gate", "--findings", findings_csv, "--allowlist", str(empty_allowlist)]) == 1
 
 
+@pytest.mark.parametrize(
+    ("asked", "rows"),
+    [
+        # 같은 이름을 마지막으로 물은 파드의 행에 센다.
+        ([("20", 1100.0)], [("rag", 1, 1)]),
+        ([("20", 1100.0), ("21", 1101.0)], [("qdrant", 1, 1), ("rag", 1, 0)]),
+        ([("20", 1098.1)], [("rag", 1, 1)]),
+        # 5초가 지났거나 아직 묻기 전이면 그 파드 때문에 나간 질의라고 볼 수 없다.
+        ([("20", 1098.0)], [("kube-system/coredns", 0, 1), ("rag", 1, 0)]),
+        ([("20", 1103.1)], [("kube-system/coredns", 0, 1), ("rag", 1, 0)]),
+    ],
+    ids=["one", "last-of-two", "within-5s", "after-5s", "asked-later"],
+)
+def test_coredns_forward_is_counted_for_the_pod_that_just_asked(clean_run, asked, rows):
+    forward = "{} {} IP {}.50000 > 192.168.5.2.53: 77+ A? leak.example.test. (35)\n"
+    query = (
+        "{:.6f} vethaaaa In  IP 10.244.0.{}.40101 > 10.96.0.10.53: {}+ A? leak.example.test. (35)\n"
+    )
+    lines = [(ts, query.format(ts, pod, n)) for n, (pod, ts) in enumerate(asked, 201)]
+    lines += [
+        (1103.0, forward.format("1103.000000", "vethcccc In ", "10.244.0.3")),
+        (1103.0, forward.format("1103.001000", "eth0  Out", "172.18.0.2")),
+    ]
+    with (clean_run / "capture.txt").open("a") as f:
+        f.writelines(line for _, line in sorted(lines, key=lambda x: x[0]))
+    got = [(r["component"], r["attempts"], r["left_cluster"]) for r in analyze_dir(clean_run)]
+    assert sorted(got) == rows
+
+
 def test_unreadable_dns_packet_forwarded_by_coredns_fails_gate(clean_run, empty_allowlist):
     """질의 이름을 읽지 못해도 CoreDNS가 밖으로 보낸 패킷은 상위 리졸버 주소로 센다."""
     with (clean_run / "capture.txt").open("a") as f:
@@ -415,6 +446,27 @@ def test_committed_runs_keep_their_verdict(tmp_path, label, code):
     assert out.read_text() == (run / "gate.txt").read_text()
 
 
+def test_committed_report_matches_its_captures(tmp_path):
+    """커밋된 패킷 기록을 다시 분석하면 커밋된 findings.csv와 REPORT.md의 숫자가 그대로 나온다."""
+    published = REPORTS / "kind-20261003"
+    runs = tmp_path / published.name
+    shutil.copytree(published, runs)
+    args = []
+    for label in ["before", "after", "leak"]:
+        (runs / label / "findings.csv").unlink()
+        assert cli.main(["analyze", "--run-dir", str(runs / label)]) == 0
+        args += ["--run", f"{label}={runs / label}"]
+    text = (published / "REPORT.md").read_text(encoding="utf-8")
+    title, out = text.splitlines()[0].removeprefix("# "), tmp_path / "out"
+    assert cli.main(["report", *args, "--title", title, "--out", str(out)]) == 0
+    assert (out / "REPORT.md").read_text(encoding="utf-8").strip() == text.strip()
+    for label in ["before", "after", "leak"]:
+        kept = {p.name for p in (published / label).iterdir()}
+        assert {p.name for p in (out / label).iterdir()} == kept
+        for name in ["findings.csv", "gate.txt"]:
+            assert (out / label / name).read_text() == (published / label / name).read_text()
+
+
 @pytest.mark.parametrize(
     ("findings", "allowlist"),
     [("component,stage\n", "[[allow]\n"), ("", ""), (None, "")],
@@ -444,7 +496,8 @@ def test_allowlist_can_accept_a_known_destination(leak_run, tmp_path):
     assert [r["protocol"] for r in gate.check(rows, gate.load_allowlist(allow))] == ["tcp"]
 
 
-def test_node_originated_connection_is_attributed_to_node():
+def rows_of(*lines):
+    """캡처 줄에서 나온 행. rag 파드는 10.244.0.20, qdrant는 .21, CoreDNS는 .3이다."""
     ctx = Context.from_meta(
         {
             "kube_dns_ip": "10.96.0.10",
@@ -454,14 +507,208 @@ def test_node_originated_connection_is_attributed_to_node():
             "namespace": "rag",
         }
     )
-    packets = parse(
-        [
-            "1005.0 eth0  Out IP 172.18.0.2.33333 > 140.82.112.3.443: Flags [S], seq 777, win 1",
-        ]
+    ctx.pods = {
+        "10.244.0.20": ("rag", "rag"),
+        "10.244.0.21": ("rag", "qdrant"),
+        "10.244.0.3": ("kube-system", "kube-dns"),
+    }
+    columns = ("component", "stage", "protocol", "destination", "attempts", "left_cluster")
+    return [tuple(r[c] for c in columns) for r in findings(parse(lines), ctx, STAGES)]
+
+
+RAG = "vethaaaa In  IP 10.244.0.20"
+QDRANT = "vethbbbb In  IP 10.244.0.21"
+COREDNS = "vethcccc In  IP 10.244.0.3"
+NODE = "eth0  Out IP 172.18.0.2"
+OUTSIDE = "198.51.100.7"
+SYN = "Flags [S], seq 777, win 1"
+NTP = "NTPv4, Client, length 48"
+
+
+def test_node_originated_traffic_is_attributed_to_node():
+    assert rows_of(
+        f"1005.0 {NODE}.33333 > {OUTSIDE}.443: {SYN}",
+        f"1005.0 {NODE}.123 > {OUTSIDE}.123: {NTP}",
+        f"1005.0 {NODE}.5555 > 192.168.5.2.53: 9+ A? registry.example.test. (35)",
+    ) == [
+        ("node", "install", "tcp", OUTSIDE, 1, 1),
+        ("node", "install", "udp", OUTSIDE, 1, 1),
+        ("node", "install", "udp", "registry.example.test", 1, 1),
+    ]
+    # 파드의 TCP와 번호가 같아도 노드가 보낸 UDP는 따로 센다.
+    assert rows_of(
+        f"1005.0 {RAG}.123 > {OUTSIDE}.123: {SYN}", f"1005.0 {NODE}.123 > {OUTSIDE}.123: {NTP}"
+    ) == [
+        ("node", "install", "udp", OUTSIDE, 1, 1),
+        ("rag", "install", "tcp", OUTSIDE, 1, 0),
+    ]
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        # 관찰 구간 밖
+        f"999.9 {RAG}.40000 > {OUTSIDE}.443: {SYN}",
+        f"1660.0 {RAG}.40000 > {OUTSIDE}.443: {SYN}",
+        # 클러스터 안이 목적지
+        f"1100.0 {RAG}.40000 > 172.18.0.2.10250: {SYN}",
+        f"1100.0 {RAG}.40000 > 10.96.0.10.53: {SYN}",
+        f"1100.0 {RAG}.40000 > 10.244.0.21.123: {NTP}",
+        f"1100.0 {NODE}.40000 > 10.244.0.21.6333: {SYN}",
+        f"1100.0 {COREDNS}.40000 > 10.244.0.9.53: 1+ A? leak.example.test. (35)",
+        # 파드나 노드가 내보낸 패킷이 처음 잡히는 자리가 아니다. 세면 같은 시도를 두 번 센다.
+        f"1100.0 vethbbbb Out IP 10.244.0.20.40000 > {OUTSIDE}.443: {SYN}",
+        f"1100.0 cni0  In  IP 10.244.0.20.40000 > {OUTSIDE}.443: {SYN}",
+        f"1100.0 vethaaaa In  IP 172.18.0.2.40000 > {OUTSIDE}.443: {SYN}",
+        f"1100.0 eth0  In  IP 172.18.0.2.40000 > {OUTSIDE}.443: {SYN}",
+        f"1100.0 vethaaaa Out IP 172.18.0.2.40000 > {OUTSIDE}.443: {SYN}",
+        f"1100.0 eth0  Out IP 10.244.0.20.40000 > {OUTSIDE}.443: {SYN}",
+        # 질의가 잡히지 않은 응답
+        "1100.0 vethaaaa Out IP 10.96.0.10.53 > 10.244.0.20.40000: 1 1/0/0 A 198.51.100.7 (51)",
+    ],
+)
+def test_packets_that_are_not_an_external_attempt(line):
+    assert rows_of(line) == []
+
+
+@pytest.mark.parametrize(
+    ("copy", "left"),
+    [
+        (f"1100.001 {NODE}.40000 > {OUTSIDE}.443: {SYN}", 1),
+        (f"1100.060 {NODE}.40000 > {OUTSIDE}.443: {SYN}", 0),  # 너무 늦다
+        (f"1100.001 {NODE}.40000 > 198.51.100.8.443: {SYN}", 0),  # 목적지가 다르다
+        (f"1100.001 eth0  In  IP 172.18.0.2.40000 > {OUTSIDE}.443: {SYN}", 0),
+        (f"1100.001 vethbbbb Out IP 172.18.0.2.40000 > {OUTSIDE}.443: {SYN}", 0),
+        (f"1100.001 eth0  Out IP 10.244.0.20.40000 > {OUTSIDE}.443: {SYN}", 0),
+    ],
+)
+def test_attempt_left_the_cluster_only_with_a_nat_copy(copy, left):
+    rows = rows_of(f"1100.0 {RAG}.40000 > {OUTSIDE}.443: {SYN}", copy)
+    assert rows == [("rag", "idle", "tcp", OUTSIDE, 1, left)]
+
+
+def test_anything_a_pod_sends_outside_is_counted():
+    """DNS 응답처럼 생긴 UDP도 밖으로 보내면 외부 호출이다."""
+    answer = "1 1/0/0 A 10.0.0.1 (51)"
+    assert rows_of(
+        f"1100.0 {RAG}.53 > {OUTSIDE}.40000: {answer}",
+        f"1100.001 {NODE}.53 > {OUTSIDE}.40000: {answer}",
+        f"1200.0 {NODE}.53 > {OUTSIDE}.40001: {answer}",
+    ) == [
+        ("node", "idle", "udp", OUTSIDE, 1, 1),
+        ("rag", "idle", "udp", OUTSIDE, 1, 1),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("asked", "between", "name"),
+    [
+        ("leak.example.test", "", "leak.example.test"),
+        ("leak.example.test.rag.svc.cluster.local", "", "leak.example.test"),
+        ("api.rag.svc.cluster.local", "", "api.rag.svc.cluster.local"),
+        # 다른 DNS 서버와 주고받은 질의·응답은 번호가 같아도 짝이 아니다.
+        (
+            "leak.example.test",
+            f"{RAG}.40000 > 203.0.113.53.53: 1+ A? other.example.test. (35)",
+            "leak.example.test",
+        ),
+        (
+            "leak.example.test",
+            "vethaaaa Out IP 203.0.113.53.53 > 10.244.0.20.40000: 1 1/0/0 A 198.51.100.8 (51)",
+            "leak.example.test",
+        ),
+    ],
+)
+def test_connection_is_named_after_the_query_that_gave_the_address(asked, between, name):
+    rows = rows_of(
+        f"1100.0 {RAG}.40000 > 10.96.0.10.53: 1+ A? {asked}. (35)",
+        f"1100.1 {between}",
+        f"1100.2 vethaaaa Out IP 10.96.0.10.53 > 10.244.0.20.40000: 1 1/0/0 A {OUTSIDE} (51)",
+        f"1101.0 {RAG}.40001 > {OUTSIDE}.443: {SYN}",
+        f"1102.0 {RAG}.40002 > 198.51.100.8.443: Flags [S], seq 778, win 1",
     )
-    rows = findings(packets, ctx, STAGES)
-    assert [(r["component"], r["stage"], r["destination"], r["port"]) for r in rows] == [
-        ("node", "install", "140.82.112.3", 443)
+    assert [r[3] for r in rows if r[2] == "tcp"] == ["198.51.100.8", name]
+
+
+def test_coredns_forward_goes_to_the_row_of_the_question():
+    ask = "10.96.0.10.53: 1+ A?"
+    forward = f"{COREDNS}.50000 > 192.168.5.2.53: 7+ A?"
+    # 같은 순간에 찍힌 질의, 뒤이어 다른 이름을 물은 파드
+    assert rows_of(
+        f"1100.0 {RAG}.40000 > {ask} leak.example.test. (35)",
+        f"1100.0 {QDRANT}.40000 > {ask} other.example.test. (35)",
+        f"1100.0 {forward} leak.example.test. (35)",
+    ) == [
+        ("qdrant", "idle", "dns", "other.example.test", 1, 0),
+        ("rag", "idle", "dns", "leak.example.test", 1, 1),
+    ]
+    # 단계가 바뀌는 사이에 넘겨도 물은 때의 단계에 센다.
+    assert rows_of(
+        f"1049.9 {RAG}.40000 > {ask} leak.example.test. (35)",
+        f"1050.1 {forward} leak.example.test. (35)",
+    ) == [("rag", "startup", "dns", "leak.example.test", 1, 1)]
+    # 클러스터 이름이라도 밖의 DNS 서버로 넘겼으면 남긴다.
+    assert rows_of(f"1100.0 {forward} api.rag.svc.cluster.local. (43)") == [
+        ("kube-system/coredns", "idle", "dns", "api.rag.svc.cluster.local", 0, 1)
+    ]
+
+
+def test_names_that_only_look_like_cluster_names():
+    deep = "www.default.example"
+    assert external_names([f"{deep}.rag.svc.cluster.local"], "rag") == {deep}
+    # ".cluster.local"과 길이만 같은 다른 도메인
+    assert canonical_name("leak.test.otherdom.test", "rag", {"leak.test"}) is None
+
+
+def test_parse_skips_lines_it_cannot_read_and_needs_port_53_for_dns():
+    assert parse(["tcpdump: listening on any", ""]) == []
+    query = parse_line(f"1.0 {RAG}.40000 > {OUTSIDE}.5353: 1+ A? leak.example.test. (35)")
+    answer = parse_line(f"1.0 {RAG}.5353 > {OUTSIDE}.40000: 1 1/0/0 A 10.0.0.1 (51)")
+    assert query.kind == answer.kind == "udp"
+
+
+def test_load_pods_skips_blank_lines_and_pods_without_an_address(tmp_path):
+    pods = [
+        {"ns": "rag", "component": "rag", "ip": "10.244.0.20"},
+        {"ns": "rag", "component": "qdrant", "ip": None},
+    ]
+    path = tmp_path / "pods.jsonl"
+    path.write_text(json.dumps({"ts": 1.0, "pods": pods}) + "\n\n")
+    assert load_pods(path) == {"10.244.0.20": ("rag", "rag")}
+
+
+@pytest.mark.parametrize(
+    ("rule", "allowed"),
+    [
+        ({}, True),
+        ({"component": "node", "destination": "*.test", "port": 443}, True),
+        ({"component": "rag"}, False),
+        ({"destination": "*.example"}, False),
+        ({"port": 80}, False),
+    ],
+)
+def test_every_field_of_an_allow_rule_has_to_match(rule, allowed):
+    row = {"component": "node", "destination": "registry.test", "port": "443"}
+    assert gate.allowed(row, [rule]) == allowed
+
+
+def test_response_that_is_not_an_object_is_not_a_working_service(tmp_path):
+    path = tmp_path / "first-request.json"
+    path.write_text("not_ready: none\nnull\n[]\n")
+    assert len(gate.service_problems(path)) == 2
+
+
+def test_heatmap_writes_every_value_and_keeps_it_readable(monkeypatch, tmp_path):
+    monkeypatch.setattr(report.plt, "close", lambda fig: None)
+    counts = {"install": 10, "startup": 6, "first_request": 7, "idle": 0}
+    report.heatmap({"rag": counts}, "title", tmp_path / "h.png")
+    (ax,) = report.plt.gcf().axes
+    assert ax.images[0].get_clim() == (0, 10)
+    assert [(t.get_text(), t.get_color() == "white") for t in ax.texts] == [
+        ("10", True),
+        ("6", False),
+        ("7", True),
+        ("0", False),
     ]
 
 

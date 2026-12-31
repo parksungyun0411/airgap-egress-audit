@@ -60,8 +60,6 @@ class Context:
         return any(addr in n for n in self.internal_nets)
 
     def component(self, ip: str) -> str:
-        if ip in self.node_ips:
-            return "node"
         ns, comp = self.pods.get(ip, ("?", "unknown"))
         return comp if ns == self.namespace else f"{ns}/{comp}"
 
@@ -217,7 +215,7 @@ def findings(packets: list[Packet], ctx: Context, stages: dict) -> list[dict]:
         return p.iface.startswith("veth") and p.direction == "In" and p.src not in ctx.node_ips
 
     for p in packets:
-        if from_pod(p) and p.kind in ("udp", "dns_query"):
+        if from_pod(p) and p.kind != "syn":
             pod_udp_keys.add((p.sport, p.dst, p.dport))
 
     for p in packets:
@@ -246,8 +244,9 @@ def findings(packets: list[Packet], ctx: Context, stages: dict) -> list[dict]:
                     p.dport,
                     left_cluster(p),
                 )
-        elif p.kind in ("udp", "dns_query"):
+        else:
             # 여기까지 온 DNS 질의는 클러스터 DNS를 거치지 않은 것이라 목적지(외부 DNS 서버)로 센다.
+            # DNS 응답처럼 생긴 것도 파드가 밖으로 보냈으면 센다.
             if ctx.internal(p.dst):
                 continue
             comp = ctx.component(p.src)
@@ -261,7 +260,7 @@ def findings(packets: list[Packet], ctx: Context, stages: dict) -> list[dict]:
             continue
         if p.kind == "syn" and p.seq not in pod_syn_seqs:
             add("node", p.ts, "tcp", ip_names.get(p.dst, p.dst), p.dst, p.dport, True)
-        elif p.kind in ("udp", "dns_query") and (p.sport, p.dst, p.dport) not in pod_udp_keys:
+        elif p.kind != "syn" and (p.sport, p.dst, p.dport) not in pod_udp_keys:
             add("node", p.ts, "udp", p.qname or p.dst, p.dst, p.dport, True)
 
     for row in agg.values():
